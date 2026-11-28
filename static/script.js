@@ -582,9 +582,21 @@ function initQuickSearch() {
 let activeAudio = null;
 let activeAudioButton = null;
 let activeAudioToken = 0;
+let activeAudioCleanup = null;
+
+function registerAudioCleanup(fn) {
+  activeAudioCleanup = typeof fn === "function" ? fn : null;
+}
 
 function stopWordPronunciation() {
   activeAudioToken += 1;
+  const cleanup = activeAudioCleanup;
+  activeAudioCleanup = null;
+  if (cleanup) {
+    try {
+      cleanup();
+    } catch (_) {}
+  }
   if (activeAudio) {
     activeAudio.onended = null;
     activeAudio.onerror = null;
@@ -619,10 +631,13 @@ function buildPronunciationUrls(word) {
   return urls;
 }
 
-function playWordPronunciation(word, button) {
+function playWordPronunciation(word, button, { toggle = true, onEnded = null } = {}) {
   const clean = (word || "").trim();
-  if (!clean || !button) return;
-  if (activeAudioButton === button) {
+  if (!clean || !button) {
+    if (typeof onEnded === "function") onEnded(false);
+    return;
+  }
+  if (toggle && activeAudioButton === button) {
     stopWordPronunciation();
     return;
   }
@@ -633,7 +648,7 @@ function playWordPronunciation(word, button) {
   activeAudioButton = button;
   button.classList.add("is-playing");
 
-  function finishIfCurrent() {
+  function finishIfCurrent(succeeded) {
     if (token !== activeAudioToken) return;
     if (activeAudio) {
       activeAudio.onended = null;
@@ -644,22 +659,25 @@ function playWordPronunciation(word, button) {
       button.classList.remove("is-playing");
       activeAudioButton = null;
     }
+    if (typeof onEnded === "function") {
+      onEnded(Boolean(succeeded));
+    }
   }
 
   function speakFallback() {
     if (token !== activeAudioToken) return;
     if (!("speechSynthesis" in window)) {
-      finishIfCurrent();
+      finishIfCurrent(false);
       return;
     }
     try {
       const utter = new SpeechSynthesisUtterance(clean);
       utter.lang = "en-US";
-      utter.onend = finishIfCurrent;
-      utter.onerror = finishIfCurrent;
+      utter.onend = () => finishIfCurrent(true);
+      utter.onerror = () => finishIfCurrent(false);
       window.speechSynthesis.speak(utter);
     } catch (_) {
-      finishIfCurrent();
+      finishIfCurrent(false);
     }
   }
 
@@ -685,7 +703,7 @@ function playWordPronunciation(word, button) {
       tryUrl(index + 1);
     }
 
-    audio.onended = finishIfCurrent;
+    audio.onended = () => finishIfCurrent(true);
     audio.onerror = onFailure;
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.catch === "function") {
@@ -694,6 +712,448 @@ function playWordPronunciation(word, button) {
   }
 
   tryUrl(0);
+}
+
+function pickRecorderMimeType() {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return "";
+  }
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+  ];
+  for (const type of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(type)) return type;
+    } catch (_) {}
+  }
+  return "";
+}
+
+function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } = {}) {
+  if (!rootEl) return null;
+
+  const micBtn = rootEl.querySelector("[data-pron-mic]");
+  const statusEl = rootEl.querySelector("[data-pron-status]");
+  const timerEl = rootEl.querySelector("[data-pron-timer]");
+  const playbackEl = rootEl.querySelector("[data-pron-playback]");
+  const compareBtn = rootEl.querySelector("[data-pron-compare]");
+  const mineBtn = rootEl.querySelector("[data-pron-mine]");
+  const clearBtn = rootEl.querySelector("[data-pron-clear]");
+
+  if (!micBtn || !statusEl || !timerEl || !playbackEl || !compareBtn || !mineBtn || !clearBtn) {
+    return null;
+  }
+
+  const MAX_RECORD_MS = 6000;
+  const MIN_RECORD_MS = 250;
+  const COMPARE_GAP_MS = 250;
+  const listenerOpts = signal ? { signal } : undefined;
+
+  let state = "idle"; // idle | requesting | recording | ready
+  let generation = 0;
+  let recorder = null;
+  let mediaStream = null;
+  let chunks = [];
+  let recordStartMs = 0;
+  let timerInterval = null;
+  let autoStopTimer = null;
+  let compareGapTimer = null;
+  let currentRecording = null; // { blob, mimeType, url }
+  let activePlayMode = null; // null | "mine" | "compare"
+  const mineAudio = new Audio();
+  mineAudio.preload = "auto";
+
+  function stopStreamTracks(stream) {
+    if (!stream) return;
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch (_) {}
+    });
+  }
+
+  function clearRecordTimers() {
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+    if (autoStopTimer) {
+      clearTimeout(autoStopTimer);
+      autoStopTimer = null;
+    }
+  }
+
+  function clearPlaybackVisuals() {
+    if (compareGapTimer) {
+      clearTimeout(compareGapTimer);
+      compareGapTimer = null;
+    }
+    mineAudio.onended = null;
+    mineAudio.onerror = null;
+    try {
+      mineAudio.pause();
+      mineAudio.currentTime = 0;
+    } catch (_) {}
+    activePlayMode = null;
+    compareBtn.classList.remove("is-playing");
+    mineBtn.classList.remove("is-playing");
+  }
+
+  function revokeRecording() {
+    if (currentRecording && currentRecording.url) {
+      try {
+        URL.revokeObjectURL(currentRecording.url);
+      } catch (_) {}
+    }
+    currentRecording = null;
+    mineAudio.removeAttribute("src");
+  }
+
+  function syncUi() {
+    const isRecording = state === "recording";
+    const isRequesting = state === "requesting";
+    const hasRecording = Boolean(currentRecording) && state === "ready";
+
+    rootEl.dataset.pronState = state;
+    micBtn.classList.toggle("is-recording", isRecording);
+    micBtn.disabled = isRequesting;
+    micBtn.setAttribute("aria-pressed", isRecording ? "true" : "false");
+    micBtn.setAttribute(
+      "aria-label",
+      isRecording
+        ? uiText("pron_stop_aria", null, "Stop recording")
+        : hasRecording
+          ? uiText("pron_rerecord_aria", null, "Record again")
+          : uiText("pron_record_aria", null, "Record your pronunciation")
+    );
+
+    statusEl.hidden = !isRecording;
+    playbackEl.hidden = !hasRecording;
+  }
+
+  function stopActiveRecording({ discard = false } = {}) {
+    clearRecordTimers();
+    if (discard) {
+      generation += 1;
+    }
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch (_) {
+        stopStreamTracks(mediaStream);
+        mediaStream = null;
+        recorder = null;
+      }
+    } else if (mediaStream) {
+      stopStreamTracks(mediaStream);
+      mediaStream = null;
+    }
+  }
+
+  async function startRecording() {
+    if (state === "requesting" || state === "recording") return;
+    if (!window.isSecureContext) {
+      showToast(uiText("pron_err_insecure", null, "Microphone recording requires HTTPS."));
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function" || typeof MediaRecorder === "undefined") {
+      showToast(uiText("pron_err_unsupported", null, "Microphone recording isn't supported in this browser."));
+      return;
+    }
+
+    stopWordPronunciation();
+    clearPlaybackVisuals();
+
+    const myGen = ++generation;
+    state = "requesting";
+    syncUi();
+
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      if (myGen !== generation) return;
+      state = currentRecording ? "ready" : "idle";
+      syncUi();
+      const name = err && err.name ? err.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        showToast(uiText("pron_err_denied", null, "Microphone permission was denied."));
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        showToast(uiText("pron_err_not_found", null, "No microphone was found on this device."));
+      } else {
+        showToast(uiText("pron_err_failed", null, "Could not start recording."));
+      }
+      return;
+    }
+
+    if (myGen !== generation || (signal && signal.aborted)) {
+      stopStreamTracks(stream);
+      return;
+    }
+
+    mediaStream = stream;
+    chunks = [];
+    const mimeType = pickRecorderMimeType();
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch (_) {
+      try {
+        recorder = new MediaRecorder(stream);
+      } catch (err) {
+        stopStreamTracks(stream);
+        mediaStream = null;
+        recorder = null;
+        state = currentRecording ? "ready" : "idle";
+        syncUi();
+        showToast(uiText("pron_err_failed", null, "Could not start recording."));
+        return;
+      }
+    }
+
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) {
+        chunks.push(event.data);
+      }
+    };
+
+    recorder.onerror = () => {
+      clearRecordTimers();
+      stopStreamTracks(stream);
+      if (mediaStream === stream) mediaStream = null;
+      recorder = null;
+      if (myGen !== generation) return;
+      state = currentRecording ? "ready" : "idle";
+      syncUi();
+      showToast(uiText("pron_err_failed", null, "Could not start recording."));
+    };
+
+    recorder.onstop = () => {
+      clearRecordTimers();
+      stopStreamTracks(stream);
+      if (mediaStream === stream) mediaStream = null;
+      const recordedMime = (recorder && recorder.mimeType) || mimeType || "audio/webm";
+      recorder = null;
+
+      if (myGen !== generation || (signal && signal.aborted)) {
+        return;
+      }
+
+      const elapsed = Date.now() - recordStartMs;
+      const blob = new Blob(chunks, { type: recordedMime });
+      chunks = [];
+
+      if (elapsed < MIN_RECORD_MS || blob.size === 0) {
+        state = currentRecording ? "ready" : "idle";
+        syncUi();
+        showToast(uiText("pron_err_too_short", null, "Recording was too short — try speaking a bit longer."));
+        return;
+      }
+
+      revokeRecording();
+      const url = URL.createObjectURL(blob);
+      currentRecording = { blob, mimeType: recordedMime, url };
+      mineAudio.src = url;
+      mineAudio.load();
+      state = "ready";
+      syncUi();
+    };
+
+    recordStartMs = Date.now();
+    timerEl.textContent = "0.0s";
+    state = "recording";
+    syncUi();
+
+    try {
+      // Do not pass a timeslice — Safari/iOS audio/mp4 clips can corrupt when chunked.
+      recorder.start();
+    } catch (_) {
+      stopStreamTracks(stream);
+      mediaStream = null;
+      recorder = null;
+      state = currentRecording ? "ready" : "idle";
+      syncUi();
+      showToast(uiText("pron_err_failed", null, "Could not start recording."));
+      return;
+    }
+
+    timerInterval = setInterval(() => {
+      const secs = Math.min(MAX_RECORD_MS / 1000, (Date.now() - recordStartMs) / 1000);
+      timerEl.textContent = secs.toFixed(1) + "s";
+    }, 100);
+
+    autoStopTimer = setTimeout(() => {
+      if (state === "recording") {
+        stopActiveRecording({ discard: false });
+      }
+    }, MAX_RECORD_MS);
+  }
+
+  function toggleRecord() {
+    if (state === "recording") {
+      stopActiveRecording({ discard: false });
+    } else if (state === "idle" || state === "ready") {
+      startRecording();
+    }
+  }
+
+  function playMine({ asCompare = false } = {}) {
+    if (!currentRecording || !currentRecording.url) return;
+    if (!asCompare && activePlayMode === "mine") {
+      stopWordPronunciation();
+      return;
+    }
+    if (!asCompare) {
+      stopWordPronunciation();
+    }
+
+    const mode = asCompare ? "compare" : "mine";
+    const targetBtn = asCompare ? compareBtn : mineBtn;
+    activePlayMode = mode;
+    targetBtn.classList.add("is-playing");
+    registerAudioCleanup(clearPlaybackVisuals);
+
+    mineAudio.muted = false;
+    mineAudio.src = currentRecording.url;
+    mineAudio.currentTime = 0;
+    mineAudio.onended = () => {
+      if (activePlayMode === mode) {
+        registerAudioCleanup(null);
+        clearPlaybackVisuals();
+      }
+    };
+    mineAudio.onerror = () => {
+      if (activePlayMode === mode) {
+        registerAudioCleanup(null);
+        clearPlaybackVisuals();
+        showToast(uiText("pron_err_playback", null, "Could not play your recording."));
+      }
+    };
+    const p = mineAudio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        if (activePlayMode === mode) {
+          registerAudioCleanup(null);
+          clearPlaybackVisuals();
+          showToast(uiText("pron_err_playback", null, "Could not play your recording."));
+        }
+      });
+    }
+  }
+
+  function playCompare() {
+    if (!currentRecording || !currentRecording.url) return;
+    if (activePlayMode === "compare") {
+      stopWordPronunciation();
+      return;
+    }
+
+    const word = typeof getWord === "function" ? (getWord() || "").trim() : "";
+    const refBtn = typeof getRefButton === "function" ? getRefButton() : null;
+
+    // Prime reusable mineAudio synchronously inside the user gesture so iOS/Safari
+    // permits playback after the reference clip and 250ms gap.
+    try {
+      mineAudio.src = currentRecording.url;
+      mineAudio.muted = true;
+      const unlock = mineAudio.play();
+      if (unlock && typeof unlock.then === "function") {
+        unlock.then(() => {
+          mineAudio.pause();
+          mineAudio.currentTime = 0;
+          mineAudio.muted = false;
+        }).catch(() => {
+          mineAudio.muted = false;
+        });
+      } else {
+        mineAudio.pause();
+        mineAudio.currentTime = 0;
+        mineAudio.muted = false;
+      }
+    } catch (_) {
+      mineAudio.muted = false;
+    }
+
+    if (!word || !refBtn) {
+      playMine({ asCompare: false });
+      return;
+    }
+
+    stopWordPronunciation();
+    activePlayMode = "compare";
+    compareBtn.classList.add("is-playing");
+    const seqGen = generation;
+
+    playWordPronunciation(word, refBtn, {
+      toggle: false,
+      onEnded: () => {
+        if (seqGen !== generation || activePlayMode !== "compare") return;
+        compareGapTimer = setTimeout(() => {
+          compareGapTimer = null;
+          if (seqGen !== generation || activePlayMode !== "compare") return;
+          playMine({ asCompare: true });
+        }, COMPARE_GAP_MS);
+      },
+    });
+    // Register cleanup AFTER playWordPronunciation's internal stopWordPronunciation()
+    registerAudioCleanup(clearPlaybackVisuals);
+  }
+
+  function clear() {
+    if (activePlayMode) {
+      stopWordPronunciation();
+    }
+    stopActiveRecording({ discard: true });
+    clearPlaybackVisuals();
+    revokeRecording();
+    state = "idle";
+    syncUi();
+  }
+
+  function reset() {
+    clear();
+  }
+
+  micBtn.addEventListener("click", toggleRecord, listenerOpts);
+  compareBtn.addEventListener("click", playCompare, listenerOpts);
+  mineBtn.addEventListener("click", () => playMine({ asCompare: false }), listenerOpts);
+  clearBtn.addEventListener("click", clear, listenerOpts);
+
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.hidden && state === "recording") {
+        stopActiveRecording({ discard: false });
+      }
+    },
+    listenerOpts
+  );
+
+  window.addEventListener(
+    "pagehide",
+    () => {
+      reset();
+    },
+    listenerOpts
+  );
+
+  if (signal) {
+    signal.addEventListener("abort", () => {
+      reset();
+    });
+  }
+
+  syncUi();
+  return {
+    toggleRecord,
+    playCompare,
+    playMine,
+    clear,
+    reset,
+    getRecording: () => currentRecording,
+  };
 }
 
 function getCsrfToken() {
@@ -731,6 +1191,15 @@ function initEntrySheet(article, { mode = "standalone", onUpdated, onDeleted, on
       playWordPronunciation(audioBtn.dataset.word || "", audioBtn);
     }, listenerOpts);
   }
+
+  const pronEl = article.querySelector("[data-pron-practice]");
+  const pronPractice = pronEl
+    ? createPronunciationPractice(pronEl, {
+        getWord: () => (audioBtn ? audioBtn.dataset.word : article.dataset.word) || "",
+        getRefButton: () => audioBtn,
+        signal,
+      })
+    : null;
 
   // Delete entry
   const delEntryBtn = article.querySelector('[data-action="delete-entry"]');
@@ -1087,9 +1556,17 @@ function initEntrySheet(article, { mode = "standalone", onUpdated, onDeleted, on
   }
 
   document.addEventListener("keydown", (event) => {
-    if (shouldIgnoreShortcut(event)) return;
+    if (event.repeat || shouldIgnoreShortcut(event)) return;
     if (event.key === "p") {
       if (audioBtn) audioBtn.click();
+    } else if (event.key === "r" && pronPractice) {
+      event.preventDefault();
+      pronPractice.toggleRecord();
+    } else if (event.key === "c" && pronPractice) {
+      if (pronPractice.getRecording()) {
+        event.preventDefault();
+        pronPractice.playCompare();
+      }
     } else if (event.key === "e") {
       if (toggleExBtn) toggleExBtn.click();
     } else if (event.key === "Q") {

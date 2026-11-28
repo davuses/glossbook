@@ -810,6 +810,31 @@ async def test_entry_partial_readonly_and_xhr_inline_saves(client, admin_user):
     assert 'id="app-rail"' not in review_page.text
 
 
+async def test_pronunciation_practice_controls_rendered(client, admin_user):
+    await _login(client)
+    eid = database.db_add_entry(
+        admin_user.id,
+        "She gave an eloquent speech - eloquent",
+        definition_text="Fluent or persuasive in speaking or writing.",
+    )
+
+    for url in (f"/entry/{eid}", f"/entry/{eid}?partial=1", "/review"):
+        resp = await client.get(url)
+        assert resp.status_code == 200
+        assert "data-pron-practice" in resp.text
+        assert "data-pron-mic" in resp.text
+        assert "data-pron-compare" in resp.text
+        assert "data-pron-mine" in resp.text
+        assert "data-pron-clear" in resp.text
+
+    full_entry = await client.get(f"/entry/{eid}")
+    assert 'id="icon-mic"' in full_entry.text
+    assert 'id="icon-stop"' in full_entry.text
+    assert "<kbd>r</kbd>" in full_entry.text
+    assert "<kbd>c</kbd>" in full_entry.text
+
+
+
 
 
 

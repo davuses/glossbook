@@ -51,6 +51,25 @@
                         <svg class="icon-play" aria-hidden="true"><use href="#icon-audio-play"/></svg>
                         <svg class="icon-pause" aria-hidden="true"><use href="#icon-audio-pause"/></svg>
                     </button>
+                    <span class="pron-practice pron-practice--sm" id="review-pron-practice" data-pron-practice>
+                        <button type="button"
+                            class="pron-mic-btn pron-mic-btn--sm"
+                            data-pron-mic
+                            aria-label="{{ t('pron.record_aria') }}"
+                            title="{{ t('pron.record_title') }}">
+                            <svg class="icon-mic" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><use href="#icon-mic"/></svg>
+                            <svg class="icon-stop" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><use href="#icon-stop"/></svg>
+                        </button>
+                        <span class="pron-rec-status" data-pron-status hidden>
+                            <span class="pron-rec-dot" aria-hidden="true"></span>
+                            <span class="pron-rec-timer" data-pron-timer>0.0s</span>
+                        </span>
+                        <span class="pron-playback" data-pron-playback hidden>
+                            <button type="button" class="pron-pill pron-pill--compare" data-pron-compare title="{{ t('pron.compare_title') }}">{{ t('pron.compare') }}</button>
+                            <button type="button" class="pron-pill" data-pron-mine title="{{ t('pron.mine_title') }}">{{ t('pron.mine') }}</button>
+                            <button type="button" class="pron-clear-btn" data-pron-clear aria-label="{{ t('pron.clear') }}" title="{{ t('pron.clear') }}">&times;</button>
+                        </span>
+                    </span>
                 </div>
                 <a class="button button-ghost button-sm" id="review-open-entry" href="#" target="_blank" rel="noopener">{{ t('review.open_entry') }}</a>
             </div>
@@ -69,7 +88,7 @@
         <p class="review-shortcuts">
             <kbd>Space</kbd> {{ t('review.shortcuts_reveal') }}
             <span id="review-hint-unrevealed">&middot; <kbd>s</kbd> {{ t('review.shortcuts_skip') }}</span>
-            <span id="review-hint-revealed" hidden>&middot; <kbd>1</kbd> / <kbd>a</kbd> {{ t('review.shortcuts_again') }} &middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }}</span>
+            <span id="review-hint-revealed" hidden>&middot; <kbd>1</kbd> / <kbd>a</kbd> {{ t('review.shortcuts_again') }} &middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }} &middot; <kbd>r</kbd> {{ t('review.shortcuts_record') }} &middot; <kbd>c</kbd> {{ t('review.shortcuts_compare') }}</span>
             &middot; <kbd>o</kbd> {{ t('review.shortcuts_open') }}
         </p>
     </section>
@@ -102,6 +121,7 @@
         const headwordEl = document.getElementById("review-headword");
         const ipaEl = document.getElementById("review-ipa");
         const audioBtn = document.getElementById("review-audio-btn");
+        const pronEl = document.getElementById("review-pron-practice");
         const openEntryEl = document.getElementById("review-open-entry");
         const definitionEl = document.getElementById("review-definition");
         const noDefinitionEl = document.getElementById("review-no-definition");
@@ -127,7 +147,16 @@
         const retriedIds = new Set();
         const skippedIds = new Set();
 
+        const pronPractice =
+            pronEl && typeof createPronunciationPractice === "function"
+                ? createPronunciationPractice(pronEl, {
+                      getWord: () => (index < deck.length ? deck[index].headword || "" : ""),
+                      getRefButton: () => audioBtn,
+                  })
+                : null;
+
         function showCard(nextIndex) {
+            if (pronPractice) pronPractice.reset();
             stopWordPronunciation();
             index = nextIndex;
             isRevealed = false;
@@ -228,6 +257,7 @@
         }
 
         function advanceCard() {
+            if (pronPractice) pronPractice.reset();
             stopWordPronunciation();
             if (index + 1 < deck.length) {
                 showCard(index + 1);
@@ -308,7 +338,7 @@
             if (event.repeat || shouldIgnoreShortcut(event)) return;
             if (
                 event.target instanceof Element &&
-                event.target.closest("a, .zen-topbar button, .zen-topbar a, .zen-topbar form")
+                event.target.closest("a, .zen-topbar button, .zen-topbar a, .zen-topbar form, .pron-practice button, .audio-btn")
             ) {
                 return;
             }
@@ -344,6 +374,12 @@
             } else if (event.key === "p" && isRevealed) {
                 event.preventDefault();
                 if (audioBtn) audioBtn.click();
+            } else if (event.key === "r" && isRevealed && pronPractice) {
+                event.preventDefault();
+                pronPractice.toggleRecord();
+            } else if (event.key === "c" && isRevealed && pronPractice) {
+                event.preventDefault();
+                pronPractice.playCompare();
             } else if (event.key === "s" && !isRevealed) {
                 event.preventDefault();
                 skipCurrentCard();

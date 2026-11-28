@@ -43,6 +43,25 @@
                 <svg class="icon-play" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><use href="#icon-audio-play"/></svg>
                 <svg class="icon-pause" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><use href="#icon-audio-pause"/></svg>
             </button>
+            <span class="pron-practice" data-pron-practice>
+                <button type="button"
+                    class="pron-mic-btn"
+                    data-pron-mic
+                    aria-label="{{ t('pron.record_aria') }}"
+                    title="{{ t('pron.record_title') }}">
+                    <svg class="icon-mic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="#icon-mic"/></svg>
+                    <svg class="icon-stop" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="#icon-stop"/></svg>
+                </button>
+                <span class="pron-rec-status" data-pron-status hidden>
+                    <span class="pron-rec-dot" aria-hidden="true"></span>
+                    <span class="pron-rec-timer" data-pron-timer>0.0s</span>
+                </span>
+                <span class="pron-playback" data-pron-playback hidden>
+                    <button type="button" class="pron-pill pron-pill--compare" data-pron-compare title="{{ t('pron.compare_title') }}">{{ t('pron.compare') }}</button>
+                    <button type="button" class="pron-pill" data-pron-mine title="{{ t('pron.mine_title') }}">{{ t('pron.mine') }}</button>
+                    <button type="button" class="pron-clear-btn" data-pron-clear aria-label="{{ t('pron.clear') }}" title="{{ t('pron.clear') }}">&times;</button>
+                </span>
+            </span>
             <div class="inbox-dict-links">
                 <a class="inbox-dict-link" href="https://www.google.com/search?q={{ ('define ' ~ word) | urlencode }}" target="_blank" rel="noopener noreferrer">Google</a>
                 <a class="inbox-dict-link" href="https://www.oxfordlearnersdictionaries.com/search/english/?q={{ word | urlencode }}" target="_blank" rel="noopener noreferrer">Oxford</a>

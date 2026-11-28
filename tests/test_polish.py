@@ -834,6 +834,27 @@ async def test_pronunciation_practice_controls_rendered(client, admin_user):
     assert "<kbd>c</kbd>" in full_entry.text
 
 
+async def test_changelog_page_and_bilingual_entries(client, admin_user):
+    # Unauthenticated users are redirected to /login
+    anon = await client.get("/changelog", follow_redirects=False)
+    assert anon.status_code == 303
+    assert "/login" in anon.headers["location"]
+
+    await _login(client)
+    en_resp = await client.get("/changelog")
+    assert en_resp.status_code == 200
+    assert "What&#39;s New" in en_resp.text
+    assert "Pronunciation Practice (Record &amp; Shadow)" in en_resp.text
+    assert 'data-changelog-page="' in en_resp.text
+    assert 'data-latest-changelog="' in en_resp.text
+
+    zh_resp = await client.get("/changelog", cookies={"glossbook_lang": "zh-CN"})
+    assert zh_resp.status_code == 200
+    assert "更新日志" in zh_resp.text
+    assert "发音跟读练习（录音对比）" in zh_resp.text
+
+
+
 
 
 

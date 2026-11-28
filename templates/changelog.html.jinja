@@ -1,0 +1,31 @@
+{% extends "base.html.jinja" %}
+{% from "_page_header.html.jinja" import page_header with context %}
+{% block title %}{{ t('changelog.title') }}{% endblock title %}
+{% block body_class %}page-narrow{% endblock body_class %}
+{% block nav_active %}changelog{% endblock nav_active %}
+
+{% block body %}
+    {{ page_header(title=t('changelog.title'), subtitle=t('changelog.subtitle')) }}
+
+    <main class="page-content changelog-page" data-changelog-page="{{ latest_changelog_id }}">
+        <ol class="changelog-list">
+            {% for entry in entries %}
+            <li class="changelog-entry" id="{{ entry.id }}">
+                <div class="changelog-meta">
+                    <time class="changelog-date" datetime="{{ entry.date }}">{{ entry.date }}</time>
+                    <span class="changelog-tag changelog-tag--{{ entry.tag }}">{{ t('changelog.tag_' ~ entry.tag) }}</span>
+                </div>
+                <h2 class="changelog-title">{{ entry.title }}</h2>
+                {% if entry.summary %}
+                <p class="changelog-summary">{{ entry.summary }}</p>
+                {% endif %}
+                <ul class="changelog-bullets">
+                    {% for item in entry.bullets %}
+                    <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+            </li>
+            {% endfor %}
+        </ol>
+    </main>
+{% endblock body %}

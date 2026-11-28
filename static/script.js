@@ -1620,10 +1620,35 @@ document.addEventListener("keydown", function (event) {
   });
 });
 
+function initChangelogIndicator() {
+  const latestId = document.body ? document.body.dataset.latestChangelog : "";
+  if (!latestId) return;
+  const storageKey = "glossbook_seen_changelog";
+  const pageEl = document.querySelector("[data-changelog-page]");
+  if (pageEl) {
+    try {
+      localStorage.setItem(storageKey, pageEl.dataset.changelogPage || latestId);
+    } catch (_) {}
+    document.querySelectorAll("[data-changelog-dot]").forEach((dot) => {
+      dot.hidden = true;
+    });
+    return;
+  }
+  let seen = "";
+  try {
+    seen = localStorage.getItem(storageKey) || "";
+  } catch (_) {}
+  const hasUnread = seen !== latestId;
+  document.querySelectorAll("[data-changelog-dot]").forEach((dot) => {
+    dot.hidden = !hasUnread;
+  });
+}
+
 document.addEventListener("DOMContentLoaded", function () {
   applyThemePreference(getThemePreference());
   initRailAndDrawer();
   initQuickSearch();
+  initChangelogIndicator();
   document.querySelectorAll(".quiz-card").forEach((card) => {
     const sentenceEl = card.querySelector(".quiz-sentence");
     if (!sentenceEl) return;

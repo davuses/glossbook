@@ -25,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.templating import _TemplateResponse
 
+from changelog import LATEST_CHANGELOG_ID, get_changelog
 from auth import (
     SESSION_MAX_AGE,
     auth_template_context,
@@ -214,6 +215,7 @@ templates = Jinja2Templates(
 templates.env.globals["static_url"] = static_url
 templates.env.globals["extension_version"] = EXTENSION_VERSION
 templates.env.globals["extension_download_url"] = EXTENSION_DOWNLOAD_URL
+templates.env.globals["latest_changelog_id"] = LATEST_CHANGELOG_ID
 
 
 def _localize_validation_error(lang: str, message: str | None) -> str | None:
@@ -1827,6 +1829,22 @@ def account_page(
     current_user: UserRecord = Depends(require_user),
 ):
     return _render_account(request, current_user)
+
+
+@protected_router.get("/changelog", response_class=HTMLResponse)
+def changelog_page(
+    request: Request,
+    current_user: UserRecord = Depends(require_user),
+):
+    lang = get_request_lang(request)
+    return templates.TemplateResponse(
+        request,
+        "changelog.html.jinja",
+        {
+            "entries": get_changelog(lang),
+            "latest_changelog_id": LATEST_CHANGELOG_ID,
+        },
+    )
 
 
 @protected_router.post("/account/password", response_class=HTMLResponse)

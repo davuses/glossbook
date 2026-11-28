@@ -771,6 +771,104 @@ label {
   }
 }
 
+/* ---------- Changelog ("What's New") ---------- */
+
+.changelog-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.rail-account-trigger .changelog-dot {
+  margin-left: 0;
+}
+
+.changelog-dot--mobile {
+  position: absolute;
+  top: -1px;
+  right: -3px;
+  margin-left: 0;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.changelog-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.changelog-entry {
+  padding: 20px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 14px);
+}
+
+.changelog-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.changelog-date {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.changelog-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  border: 1px solid var(--border);
+  background: var(--surface-alt, var(--bg));
+  color: var(--muted);
+}
+
+.changelog-tag--new,
+.changelog-tag--release {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark, var(--accent));
+}
+
+.changelog-title {
+  margin: 0 0 6px;
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.changelog-summary {
+  margin: 0 0 12px;
+  font-size: 14.5px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.changelog-bullets {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
 /* ==========================================================================
    App Shell — Collapsible Left Rail + Mobile Bottom Tab Bar
    ========================================================================== */

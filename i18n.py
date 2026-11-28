@@ -82,6 +82,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "nav.rail_expand": "Show sidebar",
         "nav.account_menu_aria": "Account menu",
         "nav.account": "Account",
+        "nav.whats_new": "What's new",
         "nav.extension": "Chrome extension",
         "nav.admin": "Admin",
         "nav.logout": "Log out",
@@ -472,6 +473,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "val.username_rules": "Username must be 2–32 characters using letters, numbers, '.', '_', or '-'.",
         "val.pw_short": "Password must be at least 10 characters.",
         "val.pw_long": "Password must be at most 128 characters.",
+        # Changelog
+        "changelog.title": "What's New",
+        "changelog.subtitle": "Recent improvements and new features in Glossbook",
+        "changelog.tag_new": "New",
+        "changelog.tag_improved": "Improved",
+        "changelog.tag_release": "Release",
     },
     "zh-CN": {
         # Navigation & header
@@ -486,6 +493,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "nav.rail_expand": "展开侧栏",
         "nav.account_menu_aria": "账户菜单",
         "nav.account": "账户",
+        "nav.whats_new": "更新日志",
         "nav.extension": "Chrome 扩展",
         "nav.admin": "管理",
         "nav.logout": "退出登录",
@@ -876,6 +884,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "val.username_rules": "用户名需为 2–32 位，仅支持字母、数字、'.'、'_' 或 '-'。",
         "val.pw_short": "密码长度至少为 10 位。",
         "val.pw_long": "密码长度不能超过 128 位。",
+        # Changelog
+        "changelog.title": "更新日志",
+        "changelog.subtitle": "Glossbook 近期新增功能与体验改进",
+        "changelog.tag_new": "新功能",
+        "changelog.tag_improved": "优化",
+        "changelog.tag_release": "版本发布",
     },
 }
 

@@ -2545,6 +2545,7 @@ th.visit-col {
   .entries-table tr {
     padding: 12px 6px;
     border-bottom: 1px solid var(--border-subtle);
+    cursor: pointer;
   }
 
   .entries-table td {

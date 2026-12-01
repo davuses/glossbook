@@ -431,12 +431,35 @@
             if (!row) return;
 
             const link = event.target.closest("a");
-            if (link && isSplitVisible()) {
-                if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+            if (link) {
+                if (isSplitVisible() && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
                     event.preventDefault();
                     selectRow(row, { loadDetail: true });
                 }
                 return;
+            }
+
+            if (isSplitVisible()) {
+                selectRow(row, { loadDetail: true });
+                return;
+            }
+
+            // On mobile / non-split view, make the entire row/card open the entry
+            // unless the user clicked another interactive control or is selecting text.
+            if (
+                event.button === 0 &&
+                !event.target.closest("button, input, select, textarea, label") &&
+                !(window.getSelection && window.getSelection().toString())
+            ) {
+                const entryLink = row.querySelector(".entry-col a[href]");
+                if (entryLink) {
+                    if (event.metaKey || event.ctrlKey) {
+                        window.open(entryLink.href, "_blank", "noopener");
+                    } else {
+                        window.location.href = entryLink.href;
+                    }
+                    return;
+                }
             }
 
             selectRow(row, { loadDetail: true });

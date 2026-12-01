@@ -36,9 +36,11 @@
     {% else %}
     <section id="review-card">
         <p class="quiz-sentence" id="review-sentence">{{ cards_json[0].blanked_sentence }}</p>
+        <p class="review-hint-box" id="review-hint-box" hidden></p>
 
         <div class="quiz-actions" id="review-prompt-actions">
             <button type="button" class="button button-primary" id="review-reveal-btn">{{ t('quiz.show_answer') }}</button>
+            <button type="button" class="button button-ghost" id="review-hint-btn"><span id="review-hint-label">{{ t('review.hint') }}</span> <kbd>h</kbd></button>
             <button type="button" class="button button-ghost" id="review-skip-btn">{{ t('review.skip') }}</button>
         </div>
 
@@ -87,7 +89,7 @@
 
         <p class="review-shortcuts">
             <kbd>Space</kbd> {{ t('review.shortcuts_reveal') }}
-            <span id="review-hint-unrevealed">&middot; <kbd>s</kbd> {{ t('review.shortcuts_skip') }}</span>
+            <span id="review-hint-unrevealed">&middot; <kbd>h</kbd> {{ t('review.shortcuts_hint') }} &middot; <kbd>s</kbd> {{ t('review.shortcuts_skip') }}</span>
             <span id="review-hint-revealed" hidden>&middot; <kbd>1</kbd> / <kbd>a</kbd> {{ t('review.shortcuts_again') }} &middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }} &middot; <kbd>r</kbd> {{ t('review.shortcuts_record') }} &middot; <kbd>c</kbd> {{ t('review.shortcuts_compare') }}</span>
             &middot; <kbd>o</kbd> {{ t('review.shortcuts_open') }}
         </p>
@@ -114,8 +116,11 @@
         const progressFillEl = document.getElementById("review-progress-fill");
         const cardSectionEl = document.getElementById("review-card");
         const sentenceEl = document.getElementById("review-sentence");
+        const hintBoxEl = document.getElementById("review-hint-box");
         const promptActionsEl = document.getElementById("review-prompt-actions");
         const revealBtn = document.getElementById("review-reveal-btn");
+        const hintBtn = document.getElementById("review-hint-btn");
+        const hintLabelEl = document.getElementById("review-hint-label");
         const skipBtn = document.getElementById("review-skip-btn");
         const answerPanelEl = document.getElementById("review-answer-panel");
         const headwordEl = document.getElementById("review-headword");
@@ -140,6 +145,7 @@
         const initialDeckSize = deck.length;
         let index = 0;
         let isRevealed = false;
+        let hintLevel = 0;
         let reviewedCount = 0;
         let skippedCount = 0;
         let retriedCount = 0;
@@ -160,6 +166,7 @@
             stopWordPronunciation();
             index = nextIndex;
             isRevealed = false;
+            hintLevel = 0;
             const card = deck[index];
             counterEl.textContent = uiText(
                 "review_card_counter",
@@ -174,15 +181,60 @@
                 false,
                 card.blanked_sentence
             );
+            if (hintBoxEl) {
+                hintBoxEl.textContent = "";
+                hintBoxEl.hidden = true;
+            }
+            if (hintBtn) {
+                const hasAnyHint = Boolean(card.letter_hint || card.meaning_hint);
+                hintBtn.hidden = !hasAnyHint;
+                hintBtn.disabled = false;
+                if (hintLabelEl) {
+                    hintLabelEl.textContent = uiText("review_hint", null, "Hint");
+                }
+            }
             promptActionsEl.hidden = false;
             answerPanelEl.hidden = true;
             if (hintUnrevealed) hintUnrevealed.hidden = false;
             if (hintRevealed) hintRevealed.hidden = true;
         }
 
+        function showNextHint() {
+            if (isRevealed || index >= deck.length) return;
+            const card = deck[index];
+            if (hintLevel === 0 && card.letter_hint) {
+                hintLevel = 1;
+                renderClozeSentence(
+                    sentenceEl,
+                    card.sentence_parts || [],
+                    card.sentence_matches || [],
+                    false,
+                    card.blanked_sentence,
+                    card.letter_hint
+                );
+                if (hintBtn) {
+                    if (card.meaning_hint) {
+                        if (hintLabelEl) {
+                            hintLabelEl.textContent = uiText("review_hint_meaning", null, "Meaning hint");
+                        }
+                    } else {
+                        hintBtn.hidden = true;
+                    }
+                }
+                return;
+            }
+            if (hintLevel < 2 && card.meaning_hint && hintBoxEl) {
+                hintLevel = 2;
+                hintBoxEl.textContent = card.meaning_hint;
+                hintBoxEl.hidden = false;
+                if (hintBtn) hintBtn.hidden = true;
+            }
+        }
+
         function revealCurrentCard() {
             if (isRevealed || index >= deck.length) return;
             isRevealed = true;
+            if (hintBoxEl) hintBoxEl.hidden = true;
             const card = deck[index];
             renderClozeSentence(
                 sentenceEl,
@@ -330,6 +382,7 @@
             });
         }
         revealBtn.addEventListener("click", revealCurrentCard);
+        if (hintBtn) hintBtn.addEventListener("click", showNextHint);
         skipBtn.addEventListener("click", skipCurrentCard);
         againBtn.addEventListener("click", againCurrentCard);
         nextBtn.addEventListener("click", gotItCurrentCard);
@@ -338,7 +391,7 @@
             if (event.repeat || shouldIgnoreShortcut(event)) return;
             if (
                 event.target instanceof Element &&
-                event.target.closest("a, .zen-topbar button, .zen-topbar a, .zen-topbar form, .pron-practice button, .audio-btn")
+                event.target.closest("a, .zen-topbar button, .zen-topbar a, .zen-topbar form, .pron-practice button, .audio-btn, #review-hint-btn")
             ) {
                 return;
             }
@@ -380,6 +433,9 @@
             } else if (event.key === "c" && isRevealed && pronPractice) {
                 event.preventDefault();
                 pronPractice.playCompare();
+            } else if (event.key === "h" && !isRevealed) {
+                event.preventDefault();
+                showNextHint();
             } else if (event.key === "s" && !isRevealed) {
                 event.preventDefault();
                 skipCurrentCard();

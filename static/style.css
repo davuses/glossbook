@@ -1739,6 +1739,22 @@ body.page-narrow .app-main > article {
   letter-spacing: 0.08em;
 }
 
+.cloze-blank--hint {
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.review-hint-box {
+  margin: -10px 0 22px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm, 8px) var(--radius-sm, 8px) 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
 .cloze-fill {
   background: var(--mark-bg);
   color: var(--mark-ink);

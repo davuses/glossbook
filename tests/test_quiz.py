@@ -290,6 +290,38 @@ async def test_review_session_route_sanitization_isolation_and_readonly(
     assert "Second definition" not in mileage_card["definition_html"]
 
     assert by_id[e2]["definition_html"] == ""
+    assert mileage_card["letter_hint"] == "m______"
+    assert by_id[e2]["letter_hint"] == "l___ o_"
+    assert by_id[e2]["meaning_hint"] == ""
 
     assert "size=2" in resp.text
     assert f"exclude={e3}" in resp.text
+
+
+def test_progressive_review_hints_mask_word_and_inflections():
+    assert utils.build_letter_hint("milk") == "m___"
+    assert utils.build_letter_hint("pipe dream") == "p___ d____"
+    assert utils.build_letter_hint("well-known") == "w___-k____"
+    assert utils.build_letter_hint("a") == "_"
+
+    # Echoed headword + inflections + example lines must not leak the answer
+    raw_def = (
+        "**Milk** *(verb)*: to exploit someone or something for personal gain, "
+        "often by milking subsidies unfairly. e.g., They milked the system.\n\n"
+        "> They milked the government of subsidies."
+    )
+    hint = utils.build_meaning_hint(raw_def, "milk", ["milked"])
+    assert "exploit someone or something" in hint
+    assert "milk" not in hint.lower()
+    assert "e.g." not in hint.lower()
+
+    # Inflected headword ("milked") also masks base form ("milk")
+    hint_from_inflected = utils.build_meaning_hint(
+        "To milk someone for money or personal advantage.", "milked", ["milked"]
+    )
+    assert "milk" not in hint_from_inflected.lower()
+    assert "personal advantage" in hint_from_inflected
+
+    # Mostly masked/useless definitions return empty string
+    assert utils.build_meaning_hint("**Milk** (v.): milk", "milk") == ""
+

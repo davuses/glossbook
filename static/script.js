@@ -280,7 +280,7 @@ function deleteEntry(entryId) {
   });
 }
 
-function renderClozeSentence(el, parts, matches, filled, blankedFallback) {
+function renderClozeSentence(el, parts, matches, filled, blankedFallback, blankText) {
   if (!el) return;
   if (!Array.isArray(parts) || parts.length === 0) {
     el.textContent = blankedFallback || "";
@@ -289,6 +289,7 @@ function renderClozeSentence(el, parts, matches, filled, blankedFallback) {
   el.textContent = "";
   const matchList = Array.isArray(matches) ? matches : [];
   const gapCount = Math.max(parts.length - 1, matchList.length);
+  const customBlank = typeof blankText === "string" && blankText.length > 0 ? blankText : "";
   parts.forEach((part, idx) => {
     el.appendChild(document.createTextNode(part));
     if (idx < gapCount) {
@@ -299,8 +300,8 @@ function renderClozeSentence(el, parts, matches, filled, blankedFallback) {
         el.appendChild(mark);
       } else if (!filled && idx < parts.length - 1) {
         const blank = document.createElement("span");
-        blank.className = "cloze-blank";
-        blank.textContent = "_____";
+        blank.className = customBlank ? "cloze-blank cloze-blank--hint" : "cloze-blank";
+        blank.textContent = customBlank || "_____";
         el.appendChild(blank);
       }
     }

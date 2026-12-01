@@ -348,6 +348,196 @@ def _split_cloze_sentence(
     return parts, matches, "_____".join(parts)
 
 
+_HINT_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "off", "out", "with", "into", "from", "over",
+        "down", "back", "away", "upon", "onto", "that", "this", "one", "your",
+        "some", "someone", "something", "oneself",
+    }
+)
+_HINT_SKIP_LINE_RE = re.compile(
+    r"^(?:example|examples|e\.g\.|usage|synonym|synonyms|syn|antonym|antonyms|"
+    r"opp|opposite|origin|etymology|note|notes|related|see also|collocations?)\b\s*[:\-—]?",
+    re.IGNORECASE,
+)
+_HINT_IPA_RE = re.compile(r"/[^/\s]{1,40}/")
+_HINT_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+
+
+def build_letter_hint(word: str) -> str:
+    """Return a leak-proof first-letter + length cue for a word or phrase.
+
+    Examples: "milk" -> "m___", "pipe dream" -> "p___ d____", "a" -> "_".
+    """
+    clean = " ".join((word or "").split())
+    if not clean:
+        return "_____"
+
+    def _mask_alpha(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if len(token) <= 1:
+            return "_"
+        return token[0] + ("_" * (len(token) - 1))
+
+    return re.sub(r"[A-Za-z]+", _mask_alpha, clean)
+
+
+def _stem_mask_patterns(words: Collection[str]) -> list[str]:
+    """Build whole-word regex fragments covering target words and common English
+    inflections/derivatives so definition hints don't leak the answer."""
+    tokens: set[str] = set()
+    for raw in words:
+        cleaned = " ".join((raw or "").split())
+        if not cleaned:
+            continue
+        tokens.add(cleaned.lower())
+        parts = re.findall(r"[A-Za-z]+", cleaned.lower())
+        if len(parts) > 1:
+            for part in parts:
+                if len(part) >= 3 and part not in _HINT_STOPWORDS:
+                    tokens.add(part)
+
+    suffix_re = (
+        r"(?:s|es|ed|d|ing|er|ers|est|ly|al|ally|ment|ness|ion|tion|ation|ive|able|ible)?"
+    )
+    fragments: list[str] = []
+    # Longest first so full phrases match before single sub-tokens.
+    for tok in sorted(tokens, key=len, reverse=True):
+        if " " in tok or "-" in tok:
+            fragments.append(re.escape(tok))
+            continue
+        if len(tok) < 2:
+            continue
+        bases: set[str] = {tok}
+        if len(tok) >= 4:
+            if tok.endswith("ied"):
+                bases.add(tok[:-3] + "y")
+            elif tok.endswith("ies"):
+                bases.add(tok[:-3] + "y")
+            elif tok.endswith("ing") and len(tok) >= 5:
+                stem = tok[:-3]
+                bases.add(stem)
+                bases.add(stem + "e")
+                if len(stem) >= 3 and stem[-1] == stem[-2]:
+                    bases.add(stem[:-1])
+            elif tok.endswith("ed") and len(tok) >= 4:
+                stem = tok[:-2]
+                bases.add(stem)
+                bases.add(stem + "e")
+                if len(stem) >= 3 and stem[-1] == stem[-2]:
+                    bases.add(stem[:-1])
+            elif tok.endswith("es") and len(tok) >= 4:
+                bases.add(tok[:-2])
+                bases.add(tok[:-1])
+            elif tok.endswith("s") and not tok.endswith("ss"):
+                bases.add(tok[:-1])
+
+        for base in sorted(bases, key=len, reverse=True):
+            if len(base) < 2:
+                continue
+            if len(base) >= 3:
+                fragments.append(re.escape(base) + suffix_re)
+                if len(base) >= 4 and base.endswith("e"):
+                    fragments.append(
+                        re.escape(base[:-1]) + r"(?:e|es|ed|ing|er|ers|ion|ation|ive|able)"
+                    )
+                elif len(base) >= 4 and base.endswith("y"):
+                    fragments.append(
+                        re.escape(base[:-1]) + r"(?:y|ies|ied|ier|iest|ying)"
+                    )
+            else:
+                fragments.append(re.escape(base))
+
+    # Deduplicate while preserving order
+    return list(dict.fromkeys(fragments))
+
+
+def build_meaning_hint(
+    raw_definition: str | None,
+    headword: str,
+    matches: Collection[str] = (),
+) -> str:
+    """Extract a concise 1-line meaning gloss from a Markdown definition and mask
+    occurrences of the target word and its common inflections."""
+    if not raw_definition or not raw_definition.strip():
+        return ""
+
+    mask_fragments = _stem_mask_patterns([headword, *matches])
+    mask_re = (
+        re.compile(r"(?<!\w)(?:" + "|".join(mask_fragments) + r")(?!\w)", re.IGNORECASE)
+        if mask_fragments
+        else None
+    )
+
+    chosen_line = ""
+    for raw_line in raw_definition.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(">") or line.startswith("```") or line.startswith("|"):
+            continue
+        if re.match(r"^[-*_]{3,}$", line):
+            continue
+        # Strip Markdown heading & list prefixes
+        is_heading = line.startswith("#")
+        line = re.sub(r"^#{1,6}\s+", "", line)
+        line = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", line)
+        line = _HINT_MD_LINK_RE.sub(r"\1", line)
+        line = re.sub(r"[*_`~]+", "", line)
+        line = _HINT_IPA_RE.sub("", line)
+        line = " ".join(line.split()).strip()
+        if not line:
+            continue
+        if _HINT_SKIP_LINE_RE.match(line):
+            continue
+        # Drop bare headings/labels that only repeat the word or part of speech
+        if is_heading and len(line.split()) <= 4:
+            continue
+        # Strip leading headword + optional (pos) + separator echo, e.g. "Milk (verb): to ..."
+        if mask_re:
+            stripped_echo = re.sub(
+                r"^(?:" + "|".join(mask_fragments) + r")(?:\s*\([^)]{1,24}\))?\s*[:\-—–]\s*",
+                "",
+                line,
+                count=1,
+                flags=re.IGNORECASE,
+            ).strip()
+            if stripped_echo:
+                line = stripped_echo
+            elif len(line.split()) <= 3:
+                continue
+        if len(re.findall(r"[A-Za-z\u4e00-\u9fff]", line)) < 8:
+            continue
+        chosen_line = line
+        break
+
+    if not chosen_line:
+        return ""
+
+    # Trim inline trailing example markers like "e.g., ..." or "Example: ..."
+    chosen_line = re.split(
+        r"\s+(?:e\.g\.|for example|example\s*:)\s*",
+        chosen_line,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip(" ;,-—")
+
+    if mask_re:
+        chosen_line = mask_re.sub("_____", chosen_line)
+
+    chosen_line = " ".join(chosen_line.split())
+    if len(chosen_line) > 180:
+        cut = chosen_line[:177].rsplit(" ", 1)[0].rstrip(" ,;:-—")
+        chosen_line = (cut or chosen_line[:177].rstrip()) + "…"
+
+    # Require enough meaningful unmasked text so we never show an empty/useless hint
+    unmasked_letters = re.findall(r"[A-Za-z\u4e00-\u9fff]", chosen_line.replace("_____", ""))
+    if len(unmasked_letters) < 10:
+        return ""
+
+    return chosen_line
+
+
 # Lexicographic metadata labels seen in this data ("Related: rosy, ...",
 # "ADJ: ...", "SYN: pillage, plunder"), as opposed to a real sentence.
 # Deliberately a specific denylist rather than a general "Word:" pattern —
@@ -435,6 +625,8 @@ class ReviewCard:
     sentence_parts: list[str]
     sentence_matches: list[str]
     definition_html: str
+    letter_hint: str = ""
+    meaning_hint: str = ""
 
 
 _cached_quiz_pool: dict[int, list[QuizCandidate]] = {}
@@ -671,6 +863,8 @@ def pick_review_session(
                 sentence_parts=parts,
                 sentence_matches=matches,
                 definition_html=definition_html,
+                letter_hint=build_letter_hint(matches[0] if matches else candidate.word),
+                meaning_hint=build_meaning_hint(raw_def, candidate.word, matches),
             )
         )
     return cards, active_count

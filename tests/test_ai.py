@@ -210,3 +210,26 @@ async def test_ai_define_endpoint_and_rate_limit(
     )
     assert limited_resp.status_code == 429
     assert limited_resp.headers.get("retry-after") == "60"
+
+    # Upstream Gemini 429 maps cleanly to HTTP 429
+    capture._ai_rate_limiter.clear()
+    monkeypatch.setattr(capture, "_AI_PER_USER_LIMIT", 20)
+
+    class RateLimitError(Exception):
+        status_code = 429
+
+    class _RateLimitedInteractions:
+        def create(self, **kwargs):
+            raise RateLimitError("quota exceeded")
+
+    monkeypatch.setattr(
+        ai_service,
+        "_get_client",
+        lambda key: SimpleNamespace(interactions=_RateLimitedInteractions()),
+    )
+    upstream_429 = await client.post(
+        "/api/v1/ai/define",
+        json={"word": "ephemeral"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert upstream_429.status_code == 429

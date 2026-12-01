@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ai_service import (
     AINotConfiguredError,
+    AIRateLimitError,
     AIUpstreamError,
     AIValidationError,
     MAX_AUDIO_BYTES,
@@ -475,6 +476,8 @@ async def grade_pronunciation_endpoint(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except AIValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AIRateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except AIUpstreamError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -521,6 +524,8 @@ async def ai_define_endpoint(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except AIValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AIRateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except AIUpstreamError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

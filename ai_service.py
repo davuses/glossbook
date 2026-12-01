@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 logger = logging.getLogger(__name__)
 
 AI_CONFIG_PATH = Path(__file__).with_name("config.toml")
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 AI_REQUEST_TIMEOUT_SECONDS = 25.0
 MAX_AUDIO_BYTES = 1_048_576  # 1 MiB cap for <= 6s clips
 
@@ -64,6 +64,10 @@ class AINotConfiguredError(AIServiceError):
 
 class AIValidationError(AIServiceError):
     """Raised on invalid input (unsupported audio MIME, empty payload, etc.)."""
+
+
+class AIRateLimitError(AIServiceError):
+    """Raised when the upstream Gemini API returns HTTP 429 rate limit."""
 
 
 class AIUpstreamError(AIServiceError):
@@ -187,11 +191,22 @@ def _get_client(api_key: str) -> genai.Client:
     with _client_cache_lock:
         client = _client_cache.get(api_key)
         if client is None:
-            client = genai.Client(api_key=api_key)
+            # Fail fast on upstream 429/5xx instead of hanging interactive UI requests
+            # across multi-minute SDK backoff loops.
+            client = genai.Client(
+                api_key=api_key,
+                http_options={"retry_options": {"attempts": 1}},
+            )
             if len(_client_cache) >= 8:
                 _client_cache.clear()
             _client_cache[api_key] = client
         return client
+
+
+def _is_upstream_rate_limit(exc: Exception) -> bool:
+    if getattr(exc, "status_code", None) == 429 or getattr(exc, "code", None) == 429:
+        return True
+    return type(exc).__name__ == "RateLimitError"
 
 
 def _resolve_credentials(
@@ -276,6 +291,10 @@ def grade_pronunciation(
         )
     except Exception as exc:
         logger.warning("Gemini pronunciation grading failed: %s", type(exc).__name__)
+        if _is_upstream_rate_limit(exc):
+            raise AIRateLimitError(
+                "Gemini API rate limit reached — please try again later."
+            ) from exc
         raise AIUpstreamError("Pronunciation grading temporarily unavailable.") from exc
 
     raw_text = getattr(interaction, "output_text", None)
@@ -348,6 +367,10 @@ def draft_definition(
         )
     except Exception as exc:
         logger.warning("Gemini draft definition failed: %s", type(exc).__name__)
+        if _is_upstream_rate_limit(exc):
+            raise AIRateLimitError(
+                "Gemini API rate limit reached — please try again later."
+            ) from exc
         raise AIUpstreamError("AI definition draft temporarily unavailable.") from exc
 
     raw_text = getattr(interaction, "output_text", None)

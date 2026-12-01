@@ -19,8 +19,15 @@
         <button class="button button-primary" type="submit">{{ t('dash.search_btn') }}</button>
     </form>
 
-    {% if pending_inbox_count > 0 or undefined_count > 0 %}
+    {% if due_review_count > 0 or pending_inbox_count > 0 or undefined_count > 0 %}
     <div class="today-queues">
+        {% if due_review_count > 0 %}
+        <a class="today-queue-link today-queue-link--accent" href="{{ due_review_url }}">
+            <span class="queue-dot" aria-hidden="true"></span>
+            <span>{{ t('dash.pill_due_one' if due_review_count == 1 else 'dash.pill_due_many', n=due_review_count) }}</span>
+            <span class="queue-arrow" aria-hidden="true">&rarr;</span>
+        </a>
+        {% endif %}
         {% if pending_inbox_count > 0 %}
         <a class="today-queue-link today-queue-link--accent" href="/inbox">
             <span class="queue-dot" aria-hidden="true"></span>

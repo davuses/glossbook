@@ -6,6 +6,31 @@ from typing import Any
 
 CHANGELOG_ENTRIES: list[dict[str, Any]] = [
     {
+        "id": "2026-12-01-srs-and-review-modes",
+        "date": "2026-12-01",
+        "tag": "new",
+        "en": {
+            "title": "FSRS Spaced Repetition, Progressive Hints & Review Modes",
+            "summary": "A smarter Review session with real memory scheduling, two-step hints, Meaning mode, and optional typing checks.",
+            "items": [
+                "FSRS spaced repetition: pressing Again (1) schedules words back sooner without inflating mastery, and due words surface automatically on Today and at the top of Review.",
+                "2-step progressive Hint (h): first reveals the first-letter + length cue right inside the blank, then a leak-proof masked meaning gloss.",
+                "Receptive Meaning mode & optional Type-to-Answer (with typo tolerance): switch anytime from the Review topbar menu.",
+                "Smarter cloze matching now recognizes inflections, irregular verbs, phrasal verbs, and slash variants — unlocking hundreds more entries for Review.",
+            ],
+        },
+        "zh-CN": {
+            "title": "FSRS 间隔重复、渐进提示与多种复习模式",
+            "summary": "复习体验全面升级：更科学的记忆调度、两步防剧透提示、释义回忆模式与可选拼写检验。",
+            "items": [
+                "FSRS 间隔重复：点击「再来一次 (1)」会将遗忘词条安排更快回访，待复习词条会自动提示在「今日」页并优先出现在复习队列顶部。",
+                "两步渐进提示 (h)：第一次在空位直接显示首字母与长度线索，第二次显示自动屏蔽目标词的精简释义。",
+                "新增「释义」回忆模式与可选「拼写检验」（支持单字母笔误识别），可随时在复习页顶部菜单切换。",
+                "更智能的填空匹配现支持词形变化、不规则动词、动词短语与斜杠变体，大幅扩展可复习词条覆盖率。",
+            ],
+        },
+    },
+    {
         "id": "2026-11-29-pronunciation",
         "date": "2026-11-29",
         "tag": "new",

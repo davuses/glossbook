@@ -6,11 +6,13 @@ import sqlite3
 import time
 from argparse import ArgumentParser
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from fsrs import Card as FsrsCard, Rating as FsrsRating, Scheduler as FsrsScheduler, State as FsrsState
 from sqlalchemy import (
     Boolean,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -40,6 +42,12 @@ from sqlalchemy.orm import (
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
+VALID_REVIEW_MODES = frozenset({"cloze", "meaning"})
+_FSRS_RELEARNING_STEP_SECONDS = 600
+_FSRS_SCHEDULER = FsrsScheduler(
+    learning_steps=(),
+    relearning_steps=(timedelta(seconds=_FSRS_RELEARNING_STEP_SECONDS),),
+)
 
 
 @dataclass(frozen=True)
@@ -114,6 +122,33 @@ class PageNoteRecord:
 
 
 @dataclass(frozen=True)
+class ReviewStateRecord:
+    entry_id: int
+    mode: str
+    state: int
+    step: int | None
+    stability: float | None
+    difficulty: float | None
+    reps: int
+    lapses: int
+    due_at: int
+    last_review_at: int | None
+
+
+@dataclass(frozen=True)
+class ImportedReviewState:
+    mode: str
+    state: int
+    step: int | None
+    stability: float | None
+    difficulty: float | None
+    reps: int
+    lapses: int
+    due_at: int
+    last_review_at: int | None
+
+
+@dataclass(frozen=True)
 class ImportedEntry:
     old_id: int | None
     text: str
@@ -121,6 +156,7 @@ class ImportedEntry:
     example: str | None
     visit_count: int
     last_visit: int | None
+    review_states: tuple[ImportedReviewState, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -286,6 +322,36 @@ class Entry(Base):
             f" definitions={[str(d) for d in self.definitions]})"
             f" example: {self.example}"
         )
+
+
+class ReviewState(Base):
+    """Per-entry, per-mode FSRS spaced-repetition state.
+
+    Kept in a dedicated sparse table (rather than ALTER TABLE on question) so
+    existing databases migrate safely via create_all() with zero lock/race risk,
+    and Cloze (productive) vs Meaning (receptive) schedules stay independent.
+    """
+
+    __tablename__ = "review_state"
+    __table_args__ = (
+        Index("ix_review_state_user_mode_due", "user_id", "mode", "due_at"),
+    )
+
+    entry_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("question.id", ondelete="CASCADE"), primary_key=True
+    )
+    mode: Mapped[str] = mapped_column(String, primary_key=True, default="cloze")
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    state: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    difficulty: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reps: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lapses: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    due_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_review_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Definition(Base):
@@ -1424,6 +1490,197 @@ def db_record_entry_visit(
         return False
 
 
+def _to_review_state_record(row: ReviewState) -> ReviewStateRecord:
+    return ReviewStateRecord(
+        entry_id=row.entry_id,
+        mode=row.mode,
+        state=row.state,
+        step=row.step,
+        stability=row.stability,
+        difficulty=row.difficulty,
+        reps=row.reps,
+        lapses=row.lapses,
+        due_at=row.due_at,
+        last_review_at=row.last_review_at,
+    )
+
+
+def db_get_review_states_for_mode(
+    user_id: int, mode: str
+) -> dict[int, ReviewStateRecord]:
+    if mode not in VALID_REVIEW_MODES:
+        return {}
+    with Session(engine) as session:
+        rows = (
+            session.query(ReviewState)
+            .filter(ReviewState.user_id == user_id, ReviewState.mode == mode)
+            .all()
+        )
+        return {row.entry_id: _to_review_state_record(row) for row in rows}
+
+
+def db_get_review_states_by_entry(user_id: int) -> dict[int, list[ReviewStateRecord]]:
+    with Session(engine) as session:
+        rows = (
+            session.query(ReviewState)
+            .filter(ReviewState.user_id == user_id)
+            .order_by(ReviewState.entry_id.asc(), ReviewState.mode.asc())
+            .all()
+        )
+        grouped: dict[int, list[ReviewStateRecord]] = {}
+        for row in rows:
+            grouped.setdefault(row.entry_id, []).append(_to_review_state_record(row))
+        return grouped
+
+
+def db_get_meaning_source_entries(user_id: int) -> list[tuple[int, str, str | None]]:
+    """Return (id, text, example) for all active entries of user that have at
+    least one non-empty definition. Lightweight column query (~2ms on 6.5k rows)."""
+    has_def = exists(
+        select(Definition.id).where(
+            Definition.question_id == Entry.id,
+            func.trim(Definition.text) != "",
+        )
+    )
+    with Session(engine) as session:
+        rows = (
+            session.query(Entry.id, Entry.text, Entry.example)
+            .filter(
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+                has_def,
+            )
+            .all()
+        )
+        return [(row.id, row.text, row.example) for row in rows]
+
+
+def db_grade_review_card(
+    user_id: int,
+    entry_id: int,
+    mode: str,
+    grade: str,
+    *,
+    now: int | None = None,
+) -> ReviewStateRecord | None:
+    """Apply an FSRS review grade ('again' or 'good') to (entry_id, mode).
+
+    - 'again': transitions to Relearning (due in 10 min) and increments lapses.
+      If already in Relearning, keeps due_at at now + 10 min without double-
+      penalizing stability/difficulty/lapses. Does not increment visit_count.
+    - 'good': advances FSRS stability/due_at, increments reps, and updates
+      entry.visit_count / last_visit (respecting VISIT_COOLDOWN_SECONDS) in the
+      same transaction.
+    """
+    if mode not in VALID_REVIEW_MODES or grade not in {"again", "good"}:
+        raise ValueError("Invalid review mode or grade")
+
+    current_time = int(time.time()) if now is None else int(now)
+    review_dt = datetime.fromtimestamp(current_time, tz=timezone.utc)
+
+    with Session(engine) as session:
+        entry = (
+            session.query(Entry)
+            .options(noload(Entry.definitions))
+            .filter(
+                Entry.id == entry_id,
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+            )
+            .first()
+        )
+        if not entry:
+            return None
+
+        row = session.get(ReviewState, (entry_id, mode))
+        if row is not None and row.user_id != user_id:
+            return None
+
+        if grade == "again" and row is not None and row.state == int(FsrsState.Relearning.value):
+            # Already in relearning: avoid double-penalizing stability/difficulty/lapses
+            row.due_at = current_time + _FSRS_RELEARNING_STEP_SECONDS
+            row.last_review_at = current_time
+            entry.last_review = current_time
+            session.commit()
+            return _to_review_state_record(row)
+
+        if row is None:
+            card = FsrsCard(card_id=entry_id, due=review_dt)
+            prev_reps = 0
+            prev_lapses = 0
+        else:
+            card = FsrsCard(
+                card_id=entry_id,
+                state=FsrsState(row.state),
+                step=row.step,
+                stability=row.stability,
+                difficulty=row.difficulty,
+                due=datetime.fromtimestamp(row.due_at, tz=timezone.utc),
+                last_review=(
+                    datetime.fromtimestamp(row.last_review_at, tz=timezone.utc)
+                    if row.last_review_at is not None
+                    else None
+                ),
+            )
+            prev_reps = row.reps
+            prev_lapses = row.lapses
+
+        rating = FsrsRating.Again if grade == "again" else FsrsRating.Good
+        updated_card, _ = _FSRS_SCHEDULER.review_card(card, rating, review_dt)
+
+        next_state = int(updated_card.state.value)
+        next_step = updated_card.step
+        next_due = int(updated_card.due.timestamp())
+        if grade == "again":
+            # Ensure even a brand-new card failed on first sight enters Relearning
+            # cleanly with step=0 and a 10-minute step rather than hiding for hours.
+            next_state = int(FsrsState.Relearning.value)
+            next_step = 0
+            next_due = current_time + _FSRS_RELEARNING_STEP_SECONDS
+            next_reps = prev_reps
+            next_lapses = prev_lapses + 1
+        else:
+            next_reps = prev_reps + 1
+            next_lapses = prev_lapses
+
+        if row is None:
+            row = ReviewState(
+                entry_id=entry_id,
+                mode=mode,
+                user_id=user_id,
+                state=next_state,
+                step=next_step,
+                stability=updated_card.stability,
+                difficulty=updated_card.difficulty,
+                reps=next_reps,
+                lapses=next_lapses,
+                due_at=next_due,
+                last_review_at=current_time,
+            )
+            session.add(row)
+        else:
+            row.state = next_state
+            row.step = next_step
+            row.stability = updated_card.stability
+            row.difficulty = updated_card.difficulty
+            row.reps = next_reps
+            row.lapses = next_lapses
+            row.due_at = next_due
+            row.last_review_at = current_time
+
+        entry.last_review = current_time
+        if grade == "good":
+            if (
+                entry.last_visit is None
+                or current_time - entry.last_visit >= VISIT_COOLDOWN_SECONDS
+            ):
+                entry.last_visit = current_time
+                entry.visit_count = (entry.visit_count or 0) + 1
+
+        session.commit()
+        return _to_review_state_record(row)
+
+
 def db_get_definition_by_id(user_id: int, definition_id: int):
     with Session(engine) as session:
         return (
@@ -1617,6 +1874,7 @@ def db_import_user_data(
 
         staged_by_text: dict[str, Entry] = {}
         pending_id_bindings: list[tuple[int, Entry]] = []
+        pending_review_states: list[tuple[Entry, tuple[ImportedReviewState, ...]]] = []
         for item in reversed(entries_to_insert):
             entry = Entry(
                 user_id=user_id,
@@ -1631,6 +1889,8 @@ def db_import_user_data(
             staged_by_text[item.text] = entry
             if item.old_id is not None:
                 pending_id_bindings.append((item.old_id, entry))
+            if item.review_states:
+                pending_review_states.append((entry, item.review_states))
 
         entries_added = len(entries_to_insert)
         if entries_added > 0:
@@ -1641,6 +1901,23 @@ def db_import_user_data(
                 staged_entry = staged_by_text.get(dup_text)
                 if staged_entry is not None:
                     id_map[dup_old_id] = staged_entry.id
+            for entry, states in pending_review_states:
+                for rs in states:
+                    session.add(
+                        ReviewState(
+                            entry_id=entry.id,
+                            mode=rs.mode,
+                            user_id=user_id,
+                            state=rs.state,
+                            step=rs.step,
+                            stability=rs.stability,
+                            difficulty=rs.difficulty,
+                            reps=rs.reps,
+                            lapses=rs.lapses,
+                            due_at=rs.due_at,
+                            last_review_at=rs.last_review_at,
+                        )
+                    )
 
         if (
             user.last_review_question_id is None

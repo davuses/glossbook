@@ -27,13 +27,18 @@ from database import (
     ImportedCaptureItem,
     ImportedEntry,
     ImportedPageNote,
+    ImportedReviewState,
     PageNoteRecord,
     ParsedUserImport,
+    ReviewStateRecord,
     SCHEMA_VERSION,
+    VALID_REVIEW_MODES,
     db_get_all_entries,
     db_get_entry_visit_stats,
+    db_get_meaning_source_entries,
     db_get_primary_definitions_by_entry_ids,
     db_get_quiz_source_entries,
+    db_get_review_states_for_mode,
 )
 from thesaurus import ThesaurusSense, fetch_thesaurus_senses, lookup_thesaurus
 
@@ -291,26 +296,333 @@ def get_all_words(user_id: int) -> dict[str, list[int]]:
 
 
 QUIZ_MIN_SENTENCE_WORDS = 5
+_MAX_CLOZE_WORD_LEN = 80
+_VOWELS = frozenset("aeiou")
+
+# Base -> irregular inflected forms (mapped base-forward only so homographs like
+# "found" [to establish] don't spuriously match "find").
+_IRREGULAR_VERBS: dict[str, tuple[str, ...]] = {
+    "arise": ("arose", "arisen"),
+    "awake": ("awoke", "awoken"),
+    "bear": ("bore", "borne", "born"),
+    "beat": ("beaten",),
+    "become": ("became",),
+    "begin": ("began", "begun"),
+    "bend": ("bent",),
+    "bet": ("bet",),
+    "bid": ("bade", "bidden"),
+    "bind": ("bound",),
+    "bite": ("bit", "bitten"),
+    "bleed": ("bled",),
+    "blow": ("blew", "blown"),
+    "break": ("broke", "broken"),
+    "breed": ("bred",),
+    "bring": ("brought",),
+    "broadcast": ("broadcast",),
+    "build": ("built",),
+    "burn": ("burnt",),
+    "burst": ("burst",),
+    "buy": ("bought",),
+    "cast": ("cast",),
+    "catch": ("caught",),
+    "choose": ("chose", "chosen"),
+    "cling": ("clung",),
+    "come": ("came",),
+    "cost": ("cost",),
+    "creep": ("crept",),
+    "cut": ("cut",),
+    "deal": ("dealt",),
+    "dig": ("dug",),
+    "do": ("did", "done", "does"),
+    "draw": ("drew", "drawn"),
+    "dream": ("dreamt",),
+    "drink": ("drank", "drunk"),
+    "drive": ("drove", "driven"),
+    "eat": ("ate", "eaten"),
+    "fall": ("fell", "fallen"),
+    "feed": ("fed",),
+    "feel": ("felt",),
+    "fight": ("fought",),
+    "find": ("found",),
+    "flee": ("fled",),
+    "fling": ("flung",),
+    "fly": ("flew", "flown"),
+    "forbid": ("forbade", "forbidden"),
+    "forget": ("forgot", "forgotten"),
+    "forgive": ("forgave", "forgiven"),
+    "forsake": ("forsook", "forsaken"),
+    "freeze": ("froze", "frozen"),
+    "get": ("got", "gotten"),
+    "give": ("gave", "given"),
+    "go": ("went", "gone", "goes"),
+    "grind": ("ground",),
+    "grow": ("grew", "grown"),
+    "hang": ("hung",),
+    "have": ("had", "has"),
+    "hear": ("heard",),
+    "hide": ("hid", "hidden"),
+    "hit": ("hit",),
+    "hold": ("held",),
+    "hurt": ("hurt",),
+    "keep": ("kept",),
+    "kneel": ("knelt",),
+    "know": ("knew", "known"),
+    "lay": ("laid",),
+    "lead": ("led",),
+    "lean": ("leant",),
+    "leap": ("leapt",),
+    "learn": ("learnt",),
+    "leave": ("left",),
+    "lend": ("lent",),
+    "let": ("let",),
+    "lie": ("lay", "lain", "lying"),
+    "light": ("lit",),
+    "lose": ("lost",),
+    "make": ("made",),
+    "mean": ("meant",),
+    "meet": ("met",),
+    "mislead": ("misled",),
+    "overcome": ("overcame",),
+    "overtake": ("overtook", "overtaken"),
+    "pay": ("paid",),
+    "prove": ("proven",),
+    "put": ("put",),
+    "quit": ("quit",),
+    "read": ("read",),
+    "rid": ("rid",),
+    "ride": ("rode", "ridden"),
+    "ring": ("rang", "rung"),
+    "rise": ("rose", "risen"),
+    "run": ("ran",),
+    "say": ("said",),
+    "see": ("saw", "seen"),
+    "seek": ("sought",),
+    "sell": ("sold",),
+    "send": ("sent",),
+    "set": ("set",),
+    "sew": ("sewn",),
+    "shake": ("shook", "shaken"),
+    "shed": ("shed",),
+    "shine": ("shone",),
+    "shoot": ("shot",),
+    "show": ("shown",),
+    "shrink": ("shrank", "shrunk"),
+    "shut": ("shut",),
+    "sing": ("sang", "sung"),
+    "sink": ("sank", "sunk"),
+    "sit": ("sat",),
+    "slay": ("slew", "slain"),
+    "sleep": ("slept",),
+    "slide": ("slid",),
+    "sling": ("slung",),
+    "slink": ("slunk",),
+    "slit": ("slit",),
+    "speak": ("spoke", "spoken"),
+    "speed": ("sped",),
+    "spend": ("spent",),
+    "spill": ("spilt",),
+    "spin": ("spun",),
+    "spit": ("spat",),
+    "split": ("split",),
+    "spoil": ("spoilt",),
+    "spread": ("spread",),
+    "spring": ("sprang", "sprung"),
+    "stand": ("stood",),
+    "steal": ("stole", "stolen"),
+    "stick": ("stuck",),
+    "sting": ("stung",),
+    "stink": ("stank", "stunk"),
+    "stride": ("strode", "stridden"),
+    "strike": ("struck", "stricken"),
+    "string": ("strung",),
+    "strive": ("strove", "striven"),
+    "swear": ("swore", "sworn"),
+    "sweep": ("swept",),
+    "swell": ("swollen",),
+    "swim": ("swam", "swum"),
+    "swing": ("swung",),
+    "take": ("took", "taken"),
+    "teach": ("taught",),
+    "tear": ("tore", "torn"),
+    "tell": ("told",),
+    "think": ("thought",),
+    "thrive": ("throve", "thriven"),
+    "throw": ("threw", "thrown"),
+    "thrust": ("thrust",),
+    "tread": ("trod", "trodden"),
+    "undergo": ("underwent", "undergone"),
+    "understand": ("understood",),
+    "undertake": ("undertook", "undertaken"),
+    "undo": ("undid", "undone"),
+    "uphold": ("upheld",),
+    "upset": ("upset",),
+    "wake": ("woke", "woken"),
+    "wear": ("wore", "worn"),
+    "weave": ("wove", "woven"),
+    "weep": ("wept",),
+    "win": ("won",),
+    "wind": ("wound",),
+    "withdraw": ("withdrew", "withdrawn"),
+    "withhold": ("withheld",),
+    "withstand": ("withstood",),
+    "wring": ("wrung",),
+    "write": ("wrote", "written"),
+}
+
+
+def _single_word_inflections(token: str) -> list[str]:
+    """Generate regular + irregular surface forms for a single alphabetic English
+    headword (e.g., compel -> compels/compelled/compelling, blow -> blew/blown)."""
+    w = token.lower()
+    forms: list[str] = [w]
+    if not w.isalpha() or len(w) < 2:
+        return forms
+
+    # Irregular verb forms (base-forward)
+    if irregular := _IRREGULAR_VERBS.get(w):
+        forms.extend(irregular)
+
+    # Plural / 3rd-person singular
+    forms.append(w + "s")
+    if w.endswith(("s", "x", "z", "ch", "sh", "o")):
+        forms.append(w + "es")
+    if len(w) >= 3 and w.endswith("y") and w[-2] not in _VOWELS:
+        forms.append(w[:-1] + "ies")
+        forms.append(w[:-1] + "ied")
+        forms.append(w[:-1] + "ier")
+        forms.append(w[:-1] + "iest")
+        forms.append(w + "ing")
+    elif w.endswith("ie") and len(w) >= 3:
+        forms.append(w + "d")
+        forms.append(w[:-2] + "ying")
+    elif w.endswith("e") and len(w) >= 3:
+        forms.append(w + "d")
+        forms.append(w + "r")
+        forms.append(w + "st")
+        if w.endswith(("ee", "ye", "oe")):
+            forms.append(w + "ing")
+        else:
+            forms.append(w[:-1] + "ing")
+    else:
+        forms.append(w + "ed")
+        forms.append(w + "ing")
+        forms.append(w + "er")
+        forms.append(w + "est")
+        # Doubled final consonant (compel -> compelled/compelling, sap -> sapping, snag -> snagged)
+        if (
+            len(w) >= 3
+            and w[-1] not in _VOWELS
+            and w[-1] not in ("w", "x", "y")
+            and w[-2] in _VOWELS
+            and (len(w) == 3 or w[-3] not in _VOWELS)
+        ):
+            doubled = w + w[-1]
+            forms.extend((doubled + "ed", doubled + "ing", doubled + "er", doubled + "est"))
+
+    # If headword itself is stored plural (e.g. "rites"), also allow singular
+    if len(w) >= 4 and w.endswith("ies"):
+        forms.append(w[:-3] + "y")
+    elif len(w) >= 4 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        forms.append(w[:-1])
+
+    return list(dict.fromkeys(forms))
+
+
+def _variant_regex_fragment(variant: str) -> str:
+    """Build a non-capturing regex matching a single headword or multi-word phrase
+    (with phrasal-verb head inflection, 2-word noun pluralization, and hyphen/space
+    equivalence)."""
+    clean = " ".join(variant.split()).strip()
+    if not clean:
+        return ""
+    tokens = re.split(r"[\s-]+", clean)
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return ""
+
+    if len(tokens) == 1:
+        forms = _single_word_inflections(tokens[0])
+        forms.sort(key=len, reverse=True)
+        return "(?:" + "|".join(re.escape(f) for f in forms) + ")"
+
+    sep = r"[\s-]+"
+    patterns: list[str] = []
+
+    # 1) Exact phrase (allowing space/hyphen equivalence)
+    patterns.append(sep.join(re.escape(t) for t in tokens))
+
+    # 2) Phrasal verb / verb phrase: inflect the first token ("speak to" -> "speaks to", "blow up" -> "blew up")
+    if tokens[0].isalpha() and len(tokens[0]) >= 2:
+        head_forms = _single_word_inflections(tokens[0])
+        head_forms.sort(key=len, reverse=True)
+        head_re = "(?:" + "|".join(re.escape(f) for f in head_forms) + ")"
+        rest_re = sep.join(re.escape(t) for t in tokens[1:])
+        patterns.append(head_re + sep + rest_re)
+
+    # 3) 2-word noun/collocation phrase: inflect the last token ("pipe dream" -> "pipe dreams")
+    if len(tokens) == 2 and tokens[1].isalpha() and len(tokens[1]) >= 3:
+        tail_forms = _single_word_inflections(tokens[1])
+        tail_forms.sort(key=len, reverse=True)
+        tail_re = "(?:" + "|".join(re.escape(f) for f in tail_forms) + ")"
+        patterns.append(re.escape(tokens[0]) + sep + tail_re)
+
+    return "(?:" + "|".join(dict.fromkeys(patterns)) + ")"
+
+
+@lru_cache(maxsize=8192)
+def _compile_cloze_pattern(word: str) -> re.Pattern[str] | None:
+    """Compile a cached whole-word case-insensitive regex for cloze matching.
+
+    Supports exact matches, regular/irregular inflections, phrasal-verb head
+    inflection, slash-separated variants ("fit in / fit in with"), and
+    hyphen/space equivalence ("so-and-so" <-> "so and so"). All internal groups
+    are non-capturing so `pattern.split()` and `pattern.findall()` stay aligned.
+    """
+    clean = (word or "").strip()
+    if not clean:
+        return None
+
+    # Guard against malformed/pasted multi-line headwords: fall back to exact match only.
+    if len(clean) > _MAX_CLOZE_WORD_LEN or "\n" in clean or "\r" in clean:
+        return re.compile(r"(?<!\w)" + re.escape(clean) + r"(?!\w)", re.IGNORECASE)
+
+    raw_variants = [v.strip() for v in re.split(r"\s*/\s*", clean) if v.strip()]
+    # Longest variant first so "fit in with" matches before "fit in"
+    raw_variants.sort(key=len, reverse=True)
+
+    fragments = [f for f in (_variant_regex_fragment(v) for v in raw_variants) if f]
+    if not fragments:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(fragments) + r")(?!\w)", re.IGNORECASE)
 
 
 def _word_in_text(word: str, text: str | None) -> bool:
-    """Whole-word (not substring) case-insensitive match, e.g. "cat" must not
-    match inside "category"."""
+    """Whole-word (not substring) case-insensitive match supporting inflections,
+    phrasal verbs, and slash variants, e.g. "cat" must not match inside "category"."""
     if not text:
         return False
-    pattern = r"(?<!\w)" + re.escape(word) + r"(?!\w)"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+    pattern = _compile_cloze_pattern(word)
+    if pattern is None:
+        return False
+    return pattern.search(text) is not None
 
 
 def _is_quizzable_sentence(word: str, text: str | None) -> bool:
     """Whole-word match is necessary but not sufficient: some "examples"
     are really just usage notes or alternate phrasings ("Or well-balanced",
     "grind away at*"), too short to give a test-taker enough to work with.
-    Require enough surrounding context beyond the headword itself so a
+    Require enough surrounding context beyond the matched phrase itself so a
     multi-word entry never blanks out the entire sentence."""
-    if not _word_in_text(word, text):
+    if not text:
         return False
-    min_words = max(QUIZ_MIN_SENTENCE_WORDS, len(word.split()) + 3)
+    pattern = _compile_cloze_pattern(word)
+    if pattern is None:
+        return False
+    match = pattern.search(text)
+    if match is None:
+        return False
+    matched_word_count = len(match.group(0).split())
+    min_words = max(QUIZ_MIN_SENTENCE_WORDS, matched_word_count + 3)
     return len(text.split()) >= min_words
 
 
@@ -322,12 +634,11 @@ def _blank_word(sentence: str, word: str) -> tuple[str, str]:
 
     Returns (blanked_sentence, display_word). The display word is taken
     from how it actually appears in the sentence, not from the entry's
-    stored headword — entries are saved as "<context> - <word>" and the
-    two aren't always cased the same (e.g. word stored as "Pipe dream"
-    when the sentence has lowercase "pipe dream"), which would otherwise
-    make a perfectly ordinary word look like a proper noun on reveal.
+    stored headword.
     """
-    pattern = re.compile(r"(?<!\w)" + re.escape(word) + r"(?!\w)", re.IGNORECASE)
+    pattern = _compile_cloze_pattern(word)
+    if pattern is None:
+        return sentence, word
     match = pattern.search(sentence)
     display_word = match.group(0) if match else word
     return pattern.sub("_____", sentence), display_word
@@ -340,9 +651,11 @@ def _split_cloze_sentence(
 
     Returns (parts, matches, blanked_sentence) where len(parts) == len(matches) + 1,
     so the UI can show `blanked_sentence` before reveal and reconstruct the filled
-    sentence with safe DOM text + `<strong>` nodes on reveal.
+    sentence with safe DOM text + `<mark>` nodes on reveal.
     """
-    pattern = re.compile(r"(?<!\w)" + re.escape(word) + r"(?!\w)", re.IGNORECASE)
+    pattern = _compile_cloze_pattern(word)
+    if pattern is None:
+        return [sentence], [], sentence
     parts = pattern.split(sentence)
     matches = pattern.findall(sentence)
     return parts, matches, "_____".join(parts)
@@ -435,6 +748,9 @@ def _stem_mask_patterns(words: Collection[str]) -> list[str]:
         for base in sorted(bases, key=len, reverse=True):
             if len(base) < 2:
                 continue
+            if irregular := _IRREGULAR_VERBS.get(base):
+                for form in irregular:
+                    fragments.append(re.escape(form))
             if len(base) >= 3:
                 fragments.append(re.escape(base) + suffix_re)
                 if len(base) >= 4 and base.endswith("e"):
@@ -627,6 +943,9 @@ class ReviewCard:
     definition_html: str
     letter_hint: str = ""
     meaning_hint: str = ""
+    mode: str = "cloze"
+    is_due: bool = False
+    lapses: int = 0
 
 
 _cached_quiz_pool: dict[int, list[QuizCandidate]] = {}
@@ -824,50 +1143,191 @@ def _pick_weighted_candidates(
     return picked, len(active_pool)
 
 
+def _get_meaning_pool(user_id: int) -> list[QuizCandidate]:
+    """Build candidate pool for receptive (Word -> Meaning) review: every active
+    entry with a non-empty definition. Only safe quizzable sentences are attached
+    as optional context so leading gloss lines in Entry.example never leak the
+    definition onto the prompt side."""
+    pool: list[QuizCandidate] = []
+    for entry_id, entry_text, entry_example in db_get_meaning_source_entries(user_id):
+        context, word = parse_entry_text(entry_text)
+        if not word:
+            continue
+        sentences = [
+            s for s in _example_sentences(entry_example)
+            if _is_quizzable_sentence(word, s)
+        ]
+        if context and _is_quizzable_sentence(word, context):
+            sentences.insert(0, context)
+        pool.append(QuizCandidate(entry_id=entry_id, word=word, sentences=sentences))
+    return pool
+
+
+def count_due_reviews(
+    user_id: int,
+    *,
+    mode: str = "cloze",
+    now: int | None = None,
+) -> int:
+    """Count FSRS-due cards intersected with the actual active pool for `mode`
+    so the UI due badge never over-reports cards that cannot be served."""
+    clean_mode = mode if mode in VALID_REVIEW_MODES else "cloze"
+    current_time = int(time.time()) if now is None else int(now)
+    review_states = db_get_review_states_for_mode(user_id, clean_mode)
+    if not review_states:
+        return 0
+    due_ids = {
+        eid for eid, rs in review_states.items() if rs.due_at <= current_time
+    }
+    if not due_ids:
+        return 0
+    pool = get_quiz_pool(user_id) if clean_mode == "cloze" else _get_meaning_pool(user_id)
+    pool_ids = {c.entry_id for c in pool}
+    return len(due_ids & pool_ids)
+
+
+def _select_srs_candidates(
+    pool: list[QuizCandidate],
+    visit_stats: dict[int, tuple[int, int | None]],
+    review_states: dict[int, ReviewStateRecord],
+    limit: int,
+    exclude_entry_ids: Collection[int],
+    *,
+    now: int,
+    rng: random.Random,
+) -> tuple[list[QuizCandidate], int, int]:
+    """Select up to `limit` candidates using 3-tier FSRS priority:
+    1. Due / overdue SRS cards (never hidden by `exclude_entry_ids`), most overdue first.
+    2. Never-graded-in-this-mode entries, weighted by `_quiz_weight` (respecting `exclude`).
+    3. Soonest-due future SRS cards as fallback so `/review` is never empty.
+
+    Returns (chosen, active_pool_count, total_due_count).
+    """
+    active_pool = [c for c in pool if c.entry_id in visit_stats]
+    if not active_pool or limit <= 0:
+        return [], len(active_pool), 0
+
+    target = min(limit, len(active_pool))
+    excluded = set(exclude_entry_ids)
+
+    due_candidates: list[tuple[int, int, QuizCandidate]] = []
+    new_candidates: list[QuizCandidate] = []
+    future_candidates: list[tuple[int, QuizCandidate]] = []
+
+    for c in active_pool:
+        rs = review_states.get(c.entry_id)
+        if rs is None:
+            new_candidates.append(c)
+        elif rs.due_at <= now:
+            due_candidates.append((rs.due_at, -rs.lapses, c))
+        else:
+            future_candidates.append((rs.due_at, c))
+
+    total_due = len(due_candidates)
+    due_candidates.sort(key=lambda item: (item[0], item[1]))
+    chosen: list[QuizCandidate] = [c for _, _, c in due_candidates[:target]]
+
+    remaining = target - len(chosen)
+    if remaining > 0 and new_candidates:
+        picked_new, _ = _pick_weighted_candidates(
+            new_candidates,
+            visit_stats,
+            remaining,
+            exclude_entry_ids=excluded,
+            now=now,
+            rng=rng,
+        )
+        chosen.extend(picked_new)
+
+    remaining = target - len(chosen)
+    if remaining > 0 and future_candidates:
+        future_candidates.sort(key=lambda item: item[0])
+        non_excluded = [c for _, c in future_candidates if c.entry_id not in excluded]
+        excluded_future = [c for _, c in future_candidates if c.entry_id in excluded]
+        chosen.extend(non_excluded[:remaining])
+        remaining = target - len(chosen)
+        if remaining > 0:
+            chosen.extend(excluded_future[:remaining])
+
+    return chosen, len(active_pool), total_due
+
+
 def pick_review_session(
     user_id: int,
     limit: int = 10,
     exclude_entry_ids: Collection[int] = frozenset(),
     *,
+    mode: str = "cloze",
+    now: int | None = None,
     rng: random.Random = random,
-) -> tuple[list[ReviewCard], int]:
-    pool = get_quiz_pool(user_id)
+) -> tuple[list[ReviewCard], int, int]:
+    clean_mode = mode if mode in VALID_REVIEW_MODES else "cloze"
+    current_time = int(time.time()) if now is None else int(now)
+    pool = get_quiz_pool(user_id) if clean_mode == "cloze" else _get_meaning_pool(user_id)
     if not pool:
-        return [], 0
+        return [], 0, 0
     visit_stats = db_get_entry_visit_stats(user_id)
-    chosen, active_count = _pick_weighted_candidates(
-        pool, visit_stats, limit, exclude_entry_ids, rng=rng
+    review_states = db_get_review_states_for_mode(user_id, clean_mode)
+    chosen, active_count, total_due = _select_srs_candidates(
+        pool,
+        visit_stats,
+        review_states,
+        limit,
+        exclude_entry_ids,
+        now=current_time,
+        rng=rng,
     )
     if not chosen:
-        return [], active_count
+        return [], active_count, total_due
 
     definitions_by_id = db_get_primary_definitions_by_entry_ids(
         user_id, [c.entry_id for c in chosen]
     )
+    ipa_map = get_IPA_batch([c.word for c in chosen])
+
     cards: list[ReviewCard] = []
     for candidate in chosen:
-        sentence = normalize_pronoun_casing(rng.choice(candidate.sentences))
-        parts, matches, blanked = _split_cloze_sentence(sentence, candidate.word)
         raw_def = definitions_by_id.get(candidate.entry_id, "")
         definition_html = (
             render_safe_markdown(raw_def, extras=["strike", "tables"], wrap_ipa=True)
             if raw_def
             else ""
         )
+        rs = review_states.get(candidate.entry_id)
+        is_due = bool(rs is not None and rs.due_at <= current_time)
+        lapses = rs.lapses if rs is not None else 0
+
+        if candidate.sentences:
+            sentence = normalize_pronoun_casing(rng.choice(candidate.sentences))
+            parts, matches, blanked = _split_cloze_sentence(sentence, candidate.word)
+        else:
+            parts, matches, blanked = [], [], ""
+
         cards.append(
             ReviewCard(
                 entry_id=candidate.entry_id,
                 headword=candidate.word,
-                ipa=get_IPA(candidate.word),
+                ipa=ipa_map.get(candidate.word, ""),
                 blanked_sentence=blanked,
                 sentence_parts=parts,
                 sentence_matches=matches,
                 definition_html=definition_html,
-                letter_hint=build_letter_hint(matches[0] if matches else candidate.word),
-                meaning_hint=build_meaning_hint(raw_def, candidate.word, matches),
+                letter_hint=(
+                    build_letter_hint(matches[0] if matches else candidate.word)
+                    if clean_mode == "cloze"
+                    else ""
+                ),
+                meaning_hint=(
+                    build_meaning_hint(raw_def, candidate.word, matches)
+                    if clean_mode == "cloze"
+                    else ""
+                ),
+                mode=clean_mode,
+                is_due=is_due,
+                lapses=lapses,
             )
         )
-    return cards, active_count
+    return cards, active_count, total_due
 
 
 def get_how_long_ago(
@@ -1194,26 +1654,43 @@ def build_user_export_json(
     exported_at: datetime,
     entries: list[Entry],
     page_notes: list[PageNoteRecord],
+    review_states_by_entry: dict[int, list[ReviewStateRecord]] | None = None,
 ) -> str:
     entry_ids = {entry.id for entry in entries}
     bookmark_id = (
         last_review_question_id if last_review_question_id in entry_ids else None
     )
+    states_map = review_states_by_entry or {}
     exported_entries = []
     for entry in entries:
         context_text, word = parse_entry_text(entry.text)
-        exported_entries.append(
-            {
-                "id": entry.id,
-                "word": word,
-                "context": context_text,
-                "text": entry.text,
-                "definitions": [d.text for d in entry.definitions],
-                "example": entry.example,
-                "visit_count": entry.visit_count or 0,
-                "last_visit": entry.last_visit,
-            }
-        )
+        entry_payload: dict[str, object] = {
+            "id": entry.id,
+            "word": word,
+            "context": context_text,
+            "text": entry.text,
+            "definitions": [d.text for d in entry.definitions],
+            "example": entry.example,
+            "visit_count": entry.visit_count or 0,
+            "last_visit": entry.last_visit,
+        }
+        rs_list = states_map.get(entry.id)
+        if rs_list:
+            entry_payload["review_states"] = [
+                {
+                    "mode": rs.mode,
+                    "state": rs.state,
+                    "step": rs.step,
+                    "stability": rs.stability,
+                    "difficulty": rs.difficulty,
+                    "reps": rs.reps,
+                    "lapses": rs.lapses,
+                    "due_at": rs.due_at,
+                    "last_review_at": rs.last_review_at,
+                }
+                for rs in rs_list
+            ]
+        exported_entries.append(entry_payload)
 
     payload = {
         "app": "Glossbook",
@@ -1388,6 +1865,75 @@ def parse_user_import_json(raw_bytes: bytes) -> ParsedUserImport:
             allow_none=True,
         )
 
+        parsed_states: list[ImportedReviewState] = []
+        raw_states = raw.get("review_states")
+        if raw_states is not None:
+            if not isinstance(raw_states, list):
+                raise ValueError(f"Entry #{idx}: 'review_states' must be a list.")
+            seen_modes: set[str] = set()
+            for rs_idx, raw_rs in enumerate(raw_states, start=1):
+                if not isinstance(raw_rs, dict):
+                    raise ValueError(
+                        f"Entry #{idx}.review_states[{rs_idx}] must be an object."
+                    )
+                rs_mode = raw_rs.get("mode", "cloze")
+                if rs_mode not in VALID_REVIEW_MODES or rs_mode in seen_modes:
+                    continue
+                seen_modes.add(rs_mode)
+                rs_state = _parse_strict_int(
+                    raw_rs.get("state", 1),
+                    f"Entry #{idx}.review_states[{rs_idx}].state",
+                    min_value=1,
+                )
+                if rs_state is None or rs_state not in (1, 2, 3):
+                    continue
+                rs_step = _parse_strict_int(
+                    raw_rs.get("step"),
+                    f"Entry #{idx}.review_states[{rs_idx}].step",
+                    min_value=0,
+                    allow_none=True,
+                )
+                raw_stab = raw_rs.get("stability")
+                rs_stab = float(raw_stab) if isinstance(raw_stab, (int, float)) and not isinstance(raw_stab, bool) else None
+                raw_diff = raw_rs.get("difficulty")
+                rs_diff = float(raw_diff) if isinstance(raw_diff, (int, float)) and not isinstance(raw_diff, bool) else None
+                rs_reps = _parse_strict_int(
+                    raw_rs.get("reps", 0),
+                    f"Entry #{idx}.review_states[{rs_idx}].reps",
+                    min_value=0,
+                ) or 0
+                rs_lapses = _parse_strict_int(
+                    raw_rs.get("lapses", 0),
+                    f"Entry #{idx}.review_states[{rs_idx}].lapses",
+                    min_value=0,
+                ) or 0
+                rs_due = _parse_strict_int(
+                    raw_rs.get("due_at"),
+                    f"Entry #{idx}.review_states[{rs_idx}].due_at",
+                    min_value=0,
+                )
+                if rs_due is None:
+                    continue
+                rs_last = _parse_strict_int(
+                    raw_rs.get("last_review_at"),
+                    f"Entry #{idx}.review_states[{rs_idx}].last_review_at",
+                    min_value=0,
+                    allow_none=True,
+                )
+                parsed_states.append(
+                    ImportedReviewState(
+                        mode=rs_mode,
+                        state=rs_state,
+                        step=rs_step,
+                        stability=rs_stab,
+                        difficulty=rs_diff,
+                        reps=rs_reps,
+                        lapses=rs_lapses,
+                        due_at=rs_due,
+                        last_review_at=rs_last,
+                    )
+                )
+
         entries.append(
             ImportedEntry(
                 old_id=old_id,
@@ -1396,6 +1942,7 @@ def parse_user_import_json(raw_bytes: bytes) -> ParsedUserImport:
                 example=clean_example,
                 visit_count=visit_count,
                 last_visit=last_visit,
+                review_states=tuple(parsed_states),
             )
         )
 

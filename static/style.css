@@ -2932,6 +2932,138 @@ th.visit-col {
   font-variant-numeric: tabular-nums;
 }
 
+.zen-options-menu {
+  position: relative;
+}
+
+.zen-options-trigger {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.zen-options-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.zen-options-sep {
+  opacity: 0.5;
+}
+
+.zen-options-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 40;
+  min-width: 224px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-elevated, var(--surface));
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.zen-options-group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.zen-options-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.zen-options-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+  font-size: 13.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.zen-options-toggle input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+}
+
+.review-meaning-prompt {
+  margin-bottom: 16px;
+}
+
+.review-meaning-headword {
+  font-family: var(--font-serif);
+  font-size: clamp(28px, 4vw, 36px);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--heading);
+}
+
+.review-meaning-cue {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.review-type-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 18px;
+  max-width: 420px;
+}
+
+.review-type-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 13px;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 16px;
+}
+
+.review-type-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.review-type-feedback {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm, 8px);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.review-type-feedback--correct {
+  background: var(--accent-soft);
+  color: var(--accent-dark, var(--accent));
+}
+
+.review-type-feedback--almost {
+  background: var(--mark-bg);
+  color: var(--mark-ink);
+}
+
+.review-type-feedback--wrong {
+  background: var(--danger-soft, rgba(185, 28, 28, 0.1));
+  color: var(--danger);
+}
+
 .zen-stage {
   flex: 1 1 auto;
   display: flex;

@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import markdown2
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request
@@ -75,10 +75,12 @@ from database import (
     db_get_entry_by_text,
     db_get_entry_page_number,
     db_get_primary_definitions_by_entry_ids,
+    db_get_review_states_by_entry,
     db_get_user_by_id,
     db_get_user_with_password_by_username,
     db_get_valid_invite_token,
     db_get_valid_password_reset_token,
+    db_grade_review_card,
     db_import_user_data,
     db_list_api_tokens,
     db_list_invite_tokens,
@@ -114,6 +116,7 @@ from utils import (
     build_directory_tree_markdown,
     build_user_export_json,
     build_user_export_markdown,
+    count_due_reviews,
     get_all_words,
     get_how_long_ago,
     get_IPA,
@@ -862,6 +865,12 @@ def root_page(
             _, bookmark_word = parse_entry_text(bm_entry.text)
     seven_days_ago = int(time.time()) - 7 * 86400
     question, next_exclude = _next_quiz_question(current_user.id, "")
+    due_cloze_count = count_due_reviews(current_user.id, mode="cloze")
+    due_meaning_count = count_due_reviews(current_user.id, mode="meaning")
+    due_review_count = due_cloze_count + due_meaning_count
+    due_review_url = (
+        "/review" if due_cloze_count > 0 or due_meaning_count == 0 else "/review?mode=meaning"
+    )
     context = {
         "entries_count": db_count_entries(current_user.id),
         "visited_last_7_days": db_count_entries_visited_since(
@@ -869,6 +878,8 @@ def root_page(
         ),
         "pending_inbox_count": db_count_pending_capture_items(current_user.id),
         "undefined_count": db_count_undefined_entries(current_user.id),
+        "due_review_count": due_review_count,
+        "due_review_url": due_review_url,
         "review_bookmark_entry_id": review_bookmark_entry_id,
         "bookmark_word": bookmark_word,
         "has_api_token": db_count_api_tokens(current_user.id) > 0,
@@ -935,6 +946,34 @@ def quiz_mark_seen(
     return {"recorded": recorded}
 
 
+class ReviewGradeRequest(BaseModel):
+    grade: Literal["again", "good"]
+    mode: Literal["cloze", "meaning"] = "cloze"
+
+
+@protected_router.post("/review/{entry_id}/grade", response_class=JSONResponse)
+def review_grade_card(
+    entry_id: int,
+    payload: ReviewGradeRequest,
+    _: None = Depends(verify_header_csrf),
+    current_user: UserRecord = Depends(require_user),
+):
+    record = db_grade_review_card(
+        current_user.id, entry_id, payload.mode, payload.grade
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    return {
+        "ok": True,
+        "entry_id": record.entry_id,
+        "mode": record.mode,
+        "state": record.state,
+        "due_at": record.due_at,
+        "reps": record.reps,
+        "lapses": record.lapses,
+    }
+
+
 REVIEW_DEFAULT_SIZE = 10
 REVIEW_EXCLUDE_HISTORY_SIZE = 40
 
@@ -943,18 +982,21 @@ REVIEW_EXCLUDE_HISTORY_SIZE = 40
 def review_page(
     request: Request,
     size: int = Query(REVIEW_DEFAULT_SIZE, ge=1, le=50),
+    mode: str = Query("cloze"),
     exclude: str = Query(""),
     current_user: UserRecord = Depends(require_user),
 ):
+    clean_mode = "meaning" if mode == "meaning" else "cloze"
     exclude_ids_ordered = [
         int(x) for x in exclude.split(",") if x.strip().isdigit()
     ]
     exclude_ids_ordered = list(dict.fromkeys(exclude_ids_ordered))
 
-    cards, total_quizzable = pick_review_session(
+    cards, total_quizzable, due_count = pick_review_session(
         current_user.id,
         limit=size,
         exclude_entry_ids=set(exclude_ids_ordered),
+        mode=clean_mode,
     )
     combined_exclude = list(
         dict.fromkeys(exclude_ids_ordered + [c.entry_id for c in cards])
@@ -964,6 +1006,8 @@ def review_page(
     )
 
     another_round_params: dict[str, str | int] = {}
+    if clean_mode != "cloze":
+        another_round_params["mode"] = clean_mode
     if size != REVIEW_DEFAULT_SIZE:
         another_round_params["size"] = size
     if next_exclude:
@@ -978,7 +1022,9 @@ def review_page(
         "cards_json": [asdict(card) for card in cards],
         "card_count": len(cards),
         "total_quizzable": total_quizzable,
+        "due_count": due_count,
         "session_size": size,
+        "review_mode": clean_mode,
         "another_round_url": another_round_url,
         "needs_markdown_css": True,
     }
@@ -1689,12 +1735,14 @@ def _export_user_dictionary(
 
     if fmt == "json":
         page_notes = db_list_page_notes(current_user.id, limit=None)
+        review_states_by_entry = db_get_review_states_by_entry(current_user.id)
         body = build_user_export_json(
             username=current_user.username,
             last_review_question_id=current_user.last_review_question_id,
             exported_at=now,
             entries=entries,
             page_notes=page_notes,
+            review_states_by_entry=review_states_by_entry,
         )
         media_type = "application/json; charset=utf-8"
         filename = f"glossbook-{slug}-{date_tag}.json"

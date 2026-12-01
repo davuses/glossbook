@@ -325,3 +325,175 @@ def test_progressive_review_hints_mask_word_and_inflections():
     # Mostly masked/useless definitions return empty string
     assert utils.build_meaning_hint("**Milk** (v.): milk", "milk") == ""
 
+
+def test_smart_cloze_matcher_inflections_phrasal_and_variants():
+    # Regular inflections & doubled consonants
+    s1 = "The novel depicts the rites of passage into adulthood."
+    assert utils._is_quizzable_sentence("rite", s1)
+    assert utils._split_cloze_sentence(s1, "rite")[1] == ["rites"]
+
+    s2 = "The statistician is compelled to point out that gap."
+    assert utils._is_quizzable_sentence("compel", s2)
+    assert utils._split_cloze_sentence(s2, "compel")[1] == ["compelled"]
+
+    s3 = "Charlotte's long illness was gradually sapping her strength."
+    assert utils._is_quizzable_sentence("sap", s3)
+    assert utils._split_cloze_sentence(s3, "sap")[1] == ["sapping"]
+
+    # Irregular verbs & phrasal verbs
+    s4 = "And then the TV show blew up across the country."
+    assert utils._is_quizzable_sentence("blow up", s4)
+    parts, matches, blanked = utils._split_cloze_sentence(s4, "blow up")
+    assert matches == ["blew up"]
+    assert len(parts) == len(matches) + 1
+    assert blanked == "And then the TV show _____ across the country."
+    assert utils.build_letter_hint(matches[0]) == "b___ u_"
+
+    s5 = "His father held up a jewelry store with a shotgun."
+    assert utils._is_quizzable_sentence("hold up", s5)
+    assert utils._split_cloze_sentence(s5, "hold up")[1] == ["held up"]
+
+    s6 = "I love this song because it speaks to me deeply."
+    assert utils._is_quizzable_sentence("speak to", s6)
+    assert utils._split_cloze_sentence(s6, "speak to")[1] == ["speaks to"]
+
+    # Slash-separated variants match longest first and use matched token count
+    s7 = "It can be challenging to fit in with a new crowd."
+    assert utils._is_quizzable_sentence("fit in / fit in with", s7)
+    assert utils._split_cloze_sentence(s7, "fit in / fit in with")[1] == ["fit in with"]
+
+    s8 = "I am so down for a quick trip to the mall."
+    assert utils._is_quizzable_sentence("up for / down for", s8)
+    assert utils._split_cloze_sentence(s8, "up for / down for")[1] == ["down for"]
+
+    # Hyphen/space equivalence
+    s9 = "Just let so and so handle the paperwork tomorrow."
+    assert utils._is_quizzable_sentence("so-and-so", s9)
+    assert utils._split_cloze_sentence(s9, "so-and-so")[1] == ["so and so"]
+
+    # Must NOT false-positive on substrings or homograph reverse-lookup
+    assert not utils._word_in_text("cat", "That falls into another category.")
+    assert not utils._word_in_text("sap", "She wore a blue sapphire ring.")
+    assert not utils._word_in_text("found", "We need to find the missing keys.")
+
+    # Meaning hint also masks irregular verb forms
+    awake_hint = utils.build_meaning_hint("When she awoke early, she felt completely alert.", "awake")
+    assert "awoke" not in awake_hint.lower()
+
+
+async def test_fsrs_grading_due_priority_meaning_mode_and_backup_roundtrip(
+    client, admin_user
+):
+    import json
+
+    await _login(client)
+    csrf = _csrf_from_html((await client.get("/")).text)
+
+    e_cloze = database.db_add_entry(
+        admin_user.id,
+        "Her candor disarmed everyone in the room. - candor",
+        definition_text="Openness and honesty in expression.",
+    )
+    e_other = database.db_add_entry(
+        admin_user.id,
+        "We got plenty of mileage from that approach. - mileage",
+        definition_text="Practical usefulness or advantage.",
+    )
+    e_def_only = database.db_add_entry(
+        admin_user.id,
+        "serendipity",
+        definition_text="Finding something valuable by chance.",
+    )
+    utils.invalidate_quiz_pool_cache()
+
+    t0 = 1_750_000_000
+    # 1. 'again' enters Relearning, increments lapses once, does not increment visit_count
+    r_again1 = database.db_grade_review_card(
+        admin_user.id, e_cloze, "cloze", "again", now=t0
+    )
+    assert r_again1 is not None
+    assert r_again1.lapses == 1
+    assert r_again1.reps == 0
+    assert r_again1.due_at == t0 + 600
+    assert database.db_get_entry_by_id(admin_user.id, e_cloze).visit_count == 0
+
+    # 2. Second 'again' while already in Relearning must NOT double-penalize lapses/stability
+    r_again2 = database.db_grade_review_card(
+        admin_user.id, e_cloze, "cloze", "again", now=t0 + 30
+    )
+    assert r_again2 is not None
+    assert r_again2.lapses == 1
+    assert r_again2.stability == r_again1.stability
+
+    # 3. Due card takes priority in pick_review_session even if listed in exclude_entry_ids
+    cards, _, due_count = utils.pick_review_session(
+        admin_user.id,
+        limit=1,
+        exclude_entry_ids={e_cloze},
+        mode="cloze",
+        now=t0 + 900,
+    )
+    assert due_count == 1
+    assert len(cards) == 1
+    assert cards[0].entry_id == e_cloze
+    assert cards[0].is_due is True
+
+    # 4. Separate per-mode schedules: 'meaning' has no due cards yet, and includes def-only entries
+    assert utils.count_due_reviews(admin_user.id, mode="meaning", now=t0 + 900) == 0
+    meaning_resp = await client.get("/review?mode=meaning&size=10")
+    assert meaning_resp.status_code == 200
+    assert 'data-review-mode="meaning"' in meaning_resp.text
+    m_match = re.search(
+        r'<script type="application/json" id="review-deck-data">(.*?)</script>',
+        meaning_resp.text,
+        re.DOTALL,
+    )
+    assert m_match
+    m_deck = json.loads(m_match.group(1))
+    m_ids = {c["entry_id"] for c in m_deck}
+    assert e_def_only in m_ids
+    def_only_card = next(c for c in m_deck if c["entry_id"] == e_def_only)
+    assert def_only_card["sentence_parts"] == []
+
+    # 5. HTTP POST /review/{id}/grade ('good') advances due_at into the future and records reps
+    grade_resp = await client.post(
+        f"/review/{e_cloze}/grade",
+        json={"grade": "good", "mode": "cloze"},
+        headers={"X-CSRF-Token": csrf, "Accept": "application/json"},
+    )
+    assert grade_resp.status_code == 200
+    grade_data = grade_resp.json()
+    assert grade_data["ok"] is True
+    assert grade_data["reps"] == 1
+    assert grade_data["due_at"] > t0 + 3600
+
+    # Grading 'good' after the 12h visit cooldown increments visit_count in the same transaction
+    future_t = int(database.time.time()) + database.VISIT_COOLDOWN_SECONDS + 60
+    r_future = database.db_grade_review_card(
+        admin_user.id, e_other, "cloze", "good", now=future_t
+    )
+    assert r_future is not None and r_future.reps == 1
+    assert database.db_get_entry_by_id(admin_user.id, e_other).visit_count == 1
+
+    # 6. Export -> Import preserves FSRS review_states for another user
+    export_resp = await client.get("/account/export.json")
+    assert export_resp.status_code == 200
+    export_payload = json.loads(export_resp.text)
+    assert export_payload["schema_version"] == 1
+    exported_candor = next(
+        e for e in export_payload["entries"] if e["word"] == "candor"
+    )
+    assert len(exported_candor["review_states"]) == 1
+    assert exported_candor["review_states"][0]["mode"] == "cloze"
+
+    other_user = database.db_create_user("srs-import-user", "hash")
+    parsed = utils.parse_user_import_json(export_resp.content)
+    database.db_import_user_data(other_user.id, parsed)
+    imported_states = database.db_get_review_states_for_mode(other_user.id, "cloze")
+    assert len(imported_states) == 2
+    lapsed_states = [rs for rs in imported_states.values() if rs.lapses == 1]
+    assert len(lapsed_states) == 1
+    assert lapsed_states[0].reps == 1
+
+
+

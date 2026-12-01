@@ -14,20 +14,46 @@
     <a class="button button-ghost" href="/">&larr; {{ t('review.exit') }}</a>
     <h1 class="sr-only">{{ t('review.title') }}</h1>
     <div class="zen-topbar-right">
-        {% if total_quizzable > 0 %}
-        <div class="zen-size-segmented" role="group" aria-label="{{ t('review.size_label') }}">
-            {% for sz in (10, 20, 30) %}
-            <a class="zen-size-link{% if session_size == sz %} active{% endif %}" href="/review?size={{ sz }}">{{ sz }}</a>
-            {% endfor %}
-        </div>
-        {% endif %}
+        <details class="zen-options-menu" id="review-options-menu">
+            <summary class="button button-ghost button-sm zen-options-trigger" aria-label="{{ t('review.options') }}">
+                <span>{{ t('review.mode_meaning' if review_mode == 'meaning' else 'review.mode_cloze') }}</span>
+                <span class="zen-options-sep" aria-hidden="true">&middot;</span>
+                <span>{{ session_size }}</span>
+                <svg class="nav-caret" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
+                    <path d="M2.5 4.25L6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+            </summary>
+            <div class="zen-options-popover">
+                <div class="zen-options-group">
+                    <span class="zen-options-label">{{ t('review.mode_label') }}</span>
+                    <div class="zen-size-segmented" role="group" aria-label="{{ t('review.mode_label') }}">
+                        <a class="zen-size-link{% if review_mode != 'meaning' %} active{% endif %}" href="/review?mode=cloze&amp;size={{ session_size }}">{{ t('review.mode_cloze') }}</a>
+                        <a class="zen-size-link{% if review_mode == 'meaning' %} active{% endif %}" href="/review?mode=meaning&amp;size={{ session_size }}">{{ t('review.mode_meaning') }}</a>
+                    </div>
+                </div>
+                <div class="zen-options-group">
+                    <span class="zen-options-label">{{ t('review.size_label') }}</span>
+                    <div class="zen-size-segmented" role="group" aria-label="{{ t('review.size_label') }}">
+                        {% for sz in (10, 20, 30) %}
+                        <a class="zen-size-link{% if session_size == sz %} active{% endif %}" href="/review?{% if review_mode == 'meaning' %}mode=meaning&amp;{% endif %}size={{ sz }}">{{ sz }}</a>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% if review_mode != 'meaning' %}
+                <label class="zen-options-toggle" for="review-type-toggle">
+                    <input type="checkbox" id="review-type-toggle">
+                    <span>{{ t('review.type_mode_label') }}</span>
+                </label>
+                {% endif %}
+            </div>
+        </details>
         {% if card_count > 0 %}
         <span class="review-counter" id="review-counter">{{ t('review.card_counter', i=1, n=card_count) }}</span>
         {% endif %}
     </div>
 </header>
 
-<main class="zen-stage review-page">
+<main class="zen-stage review-page" data-review-mode="{{ review_mode }}" data-due-count="{{ due_count | default(0) }}">
     {% if card_count == 0 %}
     <section>
         <h2>{{ t('review.title') }}</h2>
@@ -35,8 +61,33 @@
     </section>
     {% else %}
     <section id="review-card">
+        <div class="review-meaning-prompt" id="review-meaning-prompt" hidden>
+            <div class="quiz-answer-word-row">
+                <strong class="review-meaning-headword" id="review-prompt-headword"></strong>
+                <span class="ipa-text" id="review-prompt-ipa"></span>
+                <button type="button" class="audio-btn audio-btn--sm" id="review-prompt-audio-btn" aria-label="{{ t('entry.play') }}">
+                    <svg class="icon-play" aria-hidden="true"><use href="#icon-audio-play"/></svg>
+                    <svg class="icon-pause" aria-hidden="true"><use href="#icon-audio-pause"/></svg>
+                </button>
+            </div>
+            <p class="review-meaning-cue">{{ t('review.meaning_prompt_cue') }}</p>
+        </div>
+
         <p class="quiz-sentence" id="review-sentence">{{ cards_json[0].blanked_sentence }}</p>
         <p class="review-hint-box" id="review-hint-box" hidden></p>
+
+        <form class="review-type-form" id="review-type-form" hidden>
+            <input type="text"
+                class="review-type-input"
+                id="review-type-input"
+                placeholder="{{ t('review.type_placeholder') }}"
+                aria-label="{{ t('review.type_placeholder') }}"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="off"
+                spellcheck="false">
+            <button type="submit" class="button button-primary">{{ t('review.type_check') }}</button>
+        </form>
 
         <div class="quiz-actions" id="review-prompt-actions">
             <button type="button" class="button button-primary" id="review-reveal-btn">{{ t('quiz.show_answer') }}</button>
@@ -45,6 +96,8 @@
         </div>
 
         <div class="review-answer-panel" id="review-answer-panel" hidden>
+            <p class="review-type-feedback" id="review-type-feedback" role="status" hidden></p>
+
             <div class="review-answer-header">
                 <div class="quiz-answer-word-row">
                     <strong class="review-headword" id="review-headword"></strong>
@@ -89,7 +142,7 @@
 
         <p class="review-shortcuts">
             <kbd>Space</kbd> {{ t('review.shortcuts_reveal') }}
-            <span id="review-hint-unrevealed">&middot; <kbd>h</kbd> {{ t('review.shortcuts_hint') }} &middot; <kbd>s</kbd> {{ t('review.shortcuts_skip') }}</span>
+            <span id="review-hint-unrevealed">{% if review_mode == 'meaning' %}&middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }}{% else %}&middot; <kbd>h</kbd> {{ t('review.shortcuts_hint') }}{% endif %} &middot; <kbd>s</kbd> {{ t('review.shortcuts_skip') }}</span>
             <span id="review-hint-revealed" hidden>&middot; <kbd>1</kbd> / <kbd>a</kbd> {{ t('review.shortcuts_again') }} &middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }} &middot; <kbd>r</kbd> {{ t('review.shortcuts_record') }} &middot; <kbd>c</kbd> {{ t('review.shortcuts_compare') }}</span>
             &middot; <kbd>o</kbd> {{ t('review.shortcuts_open') }}
         </p>
@@ -108,15 +161,42 @@
     <script type="application/json" id="review-deck-data">{{ cards_json | tojson }}</script>
     <script>
     document.addEventListener("DOMContentLoaded", function () {
+        const optionsMenu = document.getElementById("review-options-menu");
+        if (optionsMenu) {
+            document.addEventListener("click", function (event) {
+                if (optionsMenu.open && !optionsMenu.contains(event.target)) {
+                    optionsMenu.open = false;
+                }
+            });
+            document.addEventListener("keydown", function (event) {
+                if (event.key === "Escape" && optionsMenu.open) {
+                    optionsMenu.open = false;
+                }
+            });
+        }
+
         const dataEl = document.getElementById("review-deck-data");
         const deck = dataEl ? JSON.parse(dataEl.textContent || "[]") : [];
         if (!deck.length) return;
 
+        const stageEl = document.querySelector(".review-page");
+        const reviewMode = (stageEl && stageEl.dataset.reviewMode) || "cloze";
+        const initialDueCount = Number((stageEl && stageEl.dataset.dueCount) || 0);
+        const isMeaningMode = reviewMode === "meaning";
+
         const counterEl = document.getElementById("review-counter");
         const progressFillEl = document.getElementById("review-progress-fill");
         const cardSectionEl = document.getElementById("review-card");
+        const meaningPromptEl = document.getElementById("review-meaning-prompt");
+        const promptHeadwordEl = document.getElementById("review-prompt-headword");
+        const promptIpaEl = document.getElementById("review-prompt-ipa");
+        const promptAudioBtn = document.getElementById("review-prompt-audio-btn");
         const sentenceEl = document.getElementById("review-sentence");
         const hintBoxEl = document.getElementById("review-hint-box");
+        const typeToggleEl = document.getElementById("review-type-toggle");
+        const typeFormEl = document.getElementById("review-type-form");
+        const typeInputEl = document.getElementById("review-type-input");
+        const typeFeedbackEl = document.getElementById("review-type-feedback");
         const promptActionsEl = document.getElementById("review-prompt-actions");
         const revealBtn = document.getElementById("review-reveal-btn");
         const hintBtn = document.getElementById("review-hint-btn");
@@ -149,9 +229,113 @@
         let reviewedCount = 0;
         let skippedCount = 0;
         let retriedCount = 0;
+        let dueClearedCount = 0;
         const seenIds = new Set();
+        const lapsedInSession = new Set();
         const retriedIds = new Set();
         const skippedIds = new Set();
+        const gradeChains = new Map();
+
+        const TYPE_STORAGE_KEY = "glossbook_review_typing";
+        let typingEnabled = false;
+        if (!isMeaningMode && typeToggleEl) {
+            try {
+                typingEnabled = localStorage.getItem(TYPE_STORAGE_KEY) === "1";
+            } catch (_) {}
+            typeToggleEl.checked = typingEnabled;
+            typeToggleEl.addEventListener("change", function () {
+                typingEnabled = Boolean(typeToggleEl.checked);
+                try {
+                    if (typingEnabled) localStorage.setItem(TYPE_STORAGE_KEY, "1");
+                    else localStorage.removeItem(TYPE_STORAGE_KEY);
+                } catch (_) {}
+                if (optionsMenu) optionsMenu.open = false;
+                syncTypingPrompt();
+            });
+        }
+
+        function normalizeAnswer(str) {
+            return (str || "")
+                .toLowerCase()
+                .replace(/[\u2018\u2019]/g, "'")
+                .replace(/[\u201c\u201d]/g, '"')
+                .replace(/[-–—]+/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+        }
+
+        function damerauLevenshtein(a, b) {
+            const m = a.length;
+            const n = b.length;
+            if (m === 0) return n;
+            if (n === 0) return m;
+            const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+            for (let i = 0; i <= m; i++) dp[i][0] = i;
+            for (let j = 0; j <= n; j++) dp[0][j] = j;
+            for (let i = 1; i <= m; i++) {
+                for (let j = 1; j <= n; j++) {
+                    const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+                    dp[i][j] = Math.min(
+                        dp[i - 1][j] + 1,
+                        dp[i][j - 1] + 1,
+                        dp[i - 1][j - 1] + cost
+                    );
+                    if (
+                        i > 1 &&
+                        j > 1 &&
+                        a[i - 1] === b[j - 2] &&
+                        a[i - 2] === b[j - 1]
+                    ) {
+                        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+                    }
+                }
+            }
+            return dp[m][n];
+        }
+
+        function evaluateTypedAnswer(typedRaw, card) {
+            const typed = normalizeAnswer(typedRaw);
+            if (!typed) return null;
+            const candidates = new Set();
+            (card.sentence_matches || []).forEach((m) => {
+                const n = normalizeAnswer(m);
+                if (n) candidates.add(n);
+            });
+            (card.headword || "").split(/\s*\/\s*/).forEach((v) => {
+                const n = normalizeAnswer(v);
+                if (n) candidates.add(n);
+            });
+            let bestDist = Infinity;
+            let bestLen = 0;
+            candidates.forEach((cand) => {
+                const d = damerauLevenshtein(typed, cand);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestLen = cand.length;
+                }
+            });
+            if (bestDist === 0) return { kind: "correct", raw: typedRaw.trim() };
+            if (bestDist === 1 && bestLen >= 5) return { kind: "almost", raw: typedRaw.trim() };
+            return { kind: "wrong", raw: typedRaw.trim() };
+        }
+
+        function syncTypingPrompt() {
+            if (!typeFormEl || !typeInputEl) return;
+            const showInput = !isMeaningMode && typingEnabled && !isRevealed && index < deck.length;
+            typeFormEl.hidden = !showInput;
+            if (showInput) {
+                typeInputEl.value = "";
+                if (window.matchMedia && window.matchMedia("(pointer: fine)").matches) {
+                    requestAnimationFrame(() => {
+                        if (!isRevealed && !typeFormEl.hidden) {
+                            typeInputEl.focus();
+                        }
+                    });
+                }
+            } else if (document.activeElement === typeInputEl) {
+                typeInputEl.blur();
+            }
+        }
 
         const pronPractice =
             pronEl && typeof createPronunciationPractice === "function"
@@ -160,6 +344,29 @@
                       getRefButton: () => audioBtn,
                   })
                 : null;
+
+        function sendGrade(entryId, grade) {
+            const key = String(entryId);
+            const prev = gradeChains.get(key) || Promise.resolve();
+            const next = prev
+                .then(() =>
+                    fetch("/review/" + encodeURIComponent(entryId) + "/grade", {
+                        method: "POST",
+                        headers: Object.assign(
+                            {
+                                "Content-Type": "application/json",
+                                Accept: "application/json",
+                            },
+                            csrfHeaders()
+                        ),
+                        body: JSON.stringify({ grade: grade, mode: reviewMode }),
+                    })
+                )
+                .then(handleProtectedResponse)
+                .catch((err) => console.error(err));
+            gradeChains.set(key, next);
+            return next;
+        }
 
         function showCard(nextIndex) {
             if (pronPractice) pronPractice.reset();
@@ -174,33 +381,64 @@
                 "Card " + (index + 1) + " of " + deck.length
             );
             progressFillEl.style.width = (((index + 1) / deck.length) * 100).toFixed(2) + "%";
-            renderClozeSentence(
-                sentenceEl,
-                card.sentence_parts || [],
-                card.sentence_matches || [],
-                false,
-                card.blanked_sentence
-            );
+
+            if (typeFeedbackEl) {
+                typeFeedbackEl.textContent = "";
+                typeFeedbackEl.className = "review-type-feedback";
+                typeFeedbackEl.hidden = true;
+            }
             if (hintBoxEl) {
                 hintBoxEl.textContent = "";
                 hintBoxEl.hidden = true;
             }
-            if (hintBtn) {
-                const hasAnyHint = Boolean(card.letter_hint || card.meaning_hint);
-                hintBtn.hidden = !hasAnyHint;
-                hintBtn.disabled = false;
-                if (hintLabelEl) {
-                    hintLabelEl.textContent = uiText("review_hint", null, "Hint");
+
+            if (isMeaningMode) {
+                if (meaningPromptEl) meaningPromptEl.hidden = false;
+                if (promptHeadwordEl) promptHeadwordEl.textContent = card.headword || "";
+                if (promptIpaEl) promptIpaEl.textContent = card.ipa ? "/" + card.ipa + "/" : "";
+                if (card.sentence_parts && card.sentence_parts.length > 0) {
+                    renderClozeSentence(
+                        sentenceEl,
+                        card.sentence_parts,
+                        card.sentence_matches || [],
+                        true,
+                        ""
+                    );
+                    sentenceEl.hidden = false;
+                } else {
+                    sentenceEl.textContent = "";
+                    sentenceEl.hidden = true;
+                }
+                if (hintBtn) hintBtn.hidden = true;
+            } else {
+                if (meaningPromptEl) meaningPromptEl.hidden = true;
+                sentenceEl.hidden = false;
+                renderClozeSentence(
+                    sentenceEl,
+                    card.sentence_parts || [],
+                    card.sentence_matches || [],
+                    false,
+                    card.blanked_sentence
+                );
+                if (hintBtn) {
+                    const hasAnyHint = Boolean(card.letter_hint || card.meaning_hint);
+                    hintBtn.hidden = !hasAnyHint;
+                    hintBtn.disabled = false;
+                    if (hintLabelEl) {
+                        hintLabelEl.textContent = uiText("review_hint", null, "Hint");
+                    }
                 }
             }
+
             promptActionsEl.hidden = false;
             answerPanelEl.hidden = true;
             if (hintUnrevealed) hintUnrevealed.hidden = false;
             if (hintRevealed) hintRevealed.hidden = true;
+            syncTypingPrompt();
         }
 
         function showNextHint() {
-            if (isRevealed || index >= deck.length) return;
+            if (isMeaningMode || isRevealed || index >= deck.length) return;
             const card = deck[index];
             if (hintLevel === 0 && card.letter_hint) {
                 hintLevel = 1;
@@ -231,21 +469,55 @@
             }
         }
 
-        function revealCurrentCard() {
+        function revealCurrentCard({ typedEval = null } = {}) {
             if (isRevealed || index >= deck.length) return;
             isRevealed = true;
+            if (typeInputEl && document.activeElement === typeInputEl) {
+                typeInputEl.blur();
+            }
+            if (typeFormEl) typeFormEl.hidden = true;
             if (hintBoxEl) hintBoxEl.hidden = true;
+
             const card = deck[index];
-            renderClozeSentence(
-                sentenceEl,
-                card.sentence_parts || [],
-                card.sentence_matches || [],
-                true,
-                card.blanked_sentence
-            );
+            if (!isMeaningMode) {
+                renderClozeSentence(
+                    sentenceEl,
+                    card.sentence_parts || [],
+                    card.sentence_matches || [],
+                    true,
+                    card.blanked_sentence
+                );
+            }
             headwordEl.textContent = card.headword;
             ipaEl.textContent = card.ipa ? "/" + card.ipa + "/" : "";
             openEntryEl.href = "/entry/" + encodeURIComponent(card.entry_id);
+
+            if (typeFeedbackEl) {
+                if (typedEval && typedEval.kind === "correct") {
+                    typeFeedbackEl.textContent = uiText("review_type_correct", null, "Correct!");
+                    typeFeedbackEl.className = "review-type-feedback review-type-feedback--correct";
+                    typeFeedbackEl.hidden = false;
+                } else if (typedEval && typedEval.kind === "almost") {
+                    typeFeedbackEl.textContent = uiText(
+                        "review_type_almost",
+                        { typed: typedEval.raw },
+                        "Almost — check spelling: “" + typedEval.raw + "”"
+                    );
+                    typeFeedbackEl.className = "review-type-feedback review-type-feedback--almost";
+                    typeFeedbackEl.hidden = false;
+                } else if (typedEval && typedEval.kind === "wrong") {
+                    typeFeedbackEl.textContent = uiText(
+                        "review_type_wrong",
+                        { typed: typedEval.raw },
+                        "You typed: “" + typedEval.raw + "”"
+                    );
+                    typeFeedbackEl.className = "review-type-feedback review-type-feedback--wrong";
+                    typeFeedbackEl.hidden = false;
+                } else {
+                    typeFeedbackEl.textContent = "";
+                    typeFeedbackEl.hidden = true;
+                }
+            }
 
             if (card.definition_html) {
                 definitionEl.innerHTML = card.definition_html;
@@ -270,16 +542,18 @@
             if (hintRevealed) hintRevealed.hidden = false;
         }
 
-        function markCurrentCardSeen(card) {
+        function gradeCardGood(card) {
             if (seenIds.has(card.entry_id)) return;
             seenIds.add(card.entry_id);
             reviewedCount += 1;
-            fetch("/quiz/" + encodeURIComponent(card.entry_id) + "/seen", {
-                method: "POST",
-                headers: Object.assign({ Accept: "application/json" }, csrfHeaders()),
-            })
-                .then(handleProtectedResponse)
-                .catch((err) => console.error(err));
+            if (card.is_due) dueClearedCount += 1;
+            sendGrade(card.entry_id, "good");
+        }
+
+        function gradeCardAgain(card) {
+            if (lapsedInSession.has(card.entry_id)) return;
+            lapsedInSession.add(card.entry_id);
+            sendGrade(card.entry_id, "again");
         }
 
         function renderSummaryList() {
@@ -330,6 +604,12 @@
                         uiText("review_again_suffix", { retried: retriedCount }, " (" + retriedCount + " retried)")
                     );
                 }
+                const dueRemaining = Math.max(0, initialDueCount - dueClearedCount);
+                if (dueRemaining > 0) {
+                    extraBits.push(
+                        uiText("review_due_remaining_suffix", { n: dueRemaining }, " · " + dueRemaining + " due remaining")
+                    );
+                }
                 const cardsWord = uiText(
                     initialDeckSize === 1 ? "review_card_one" : "review_card_many",
                     null,
@@ -352,7 +632,7 @@
 
         function gotItCurrentCard() {
             if (!isRevealed || index >= deck.length) return;
-            markCurrentCardSeen(deck[index]);
+            gradeCardGood(deck[index]);
             advanceCard();
         }
 
@@ -361,6 +641,7 @@
             retriedCount += 1;
             const card = deck[index];
             retriedIds.add(card.entry_id);
+            gradeCardAgain(card);
             const insertAt = Math.min(deck.length, index + 3);
             deck.splice(insertAt, 0, card);
             advanceCard();
@@ -375,23 +656,50 @@
 
         showCard(0);
 
+        if (promptAudioBtn) {
+            promptAudioBtn.addEventListener("click", () => {
+                if (index >= deck.length) return;
+                playWordPronunciation(deck[index].headword || "", promptAudioBtn);
+            });
+        }
         if (audioBtn) {
             audioBtn.addEventListener("click", () => {
                 if (!isRevealed || index >= deck.length) return;
                 playWordPronunciation(deck[index].headword || "", audioBtn);
             });
         }
-        revealBtn.addEventListener("click", revealCurrentCard);
+        if (typeFormEl && typeInputEl) {
+            typeFormEl.addEventListener("submit", function (event) {
+                event.preventDefault();
+                if (isRevealed || index >= deck.length) return;
+                const typedEval = evaluateTypedAnswer(typeInputEl.value, deck[index]);
+                revealCurrentCard({ typedEval: typedEval });
+            });
+            typeInputEl.addEventListener("keydown", function (event) {
+                if (event.isComposing || event.keyCode === 229) return;
+                if (event.key === "Escape") {
+                    event.preventDefault();
+                    typeInputEl.blur();
+                }
+            });
+        }
+        revealBtn.addEventListener("click", () => {
+            const typedEval =
+                !isMeaningMode && typingEnabled && typeInputEl
+                    ? evaluateTypedAnswer(typeInputEl.value, deck[index])
+                    : null;
+            revealCurrentCard({ typedEval: typedEval });
+        });
         if (hintBtn) hintBtn.addEventListener("click", showNextHint);
         skipBtn.addEventListener("click", skipCurrentCard);
         againBtn.addEventListener("click", againCurrentCard);
         nextBtn.addEventListener("click", gotItCurrentCard);
 
         document.addEventListener("keydown", function (event) {
-            if (event.repeat || shouldIgnoreShortcut(event)) return;
+            if (event.repeat || event.isComposing || event.keyCode === 229 || shouldIgnoreShortcut(event)) return;
             if (
                 event.target instanceof Element &&
-                event.target.closest("a, .zen-topbar button, .zen-topbar a, .zen-topbar form, .pron-practice button, .audio-btn, #review-hint-btn")
+                event.target.closest("a, .zen-topbar button, .zen-topbar a, .zen-topbar form, .zen-topbar summary, .pron-practice button, .audio-btn, #review-hint-btn")
             ) {
                 return;
             }
@@ -424,16 +732,21 @@
             } else if (event.key === "2" && isRevealed) {
                 event.preventDefault();
                 gotItCurrentCard();
-            } else if (event.key === "p" && isRevealed) {
-                event.preventDefault();
-                if (audioBtn) audioBtn.click();
+            } else if (event.key === "p") {
+                if (isRevealed && audioBtn) {
+                    event.preventDefault();
+                    audioBtn.click();
+                } else if (!isRevealed && isMeaningMode && promptAudioBtn) {
+                    event.preventDefault();
+                    promptAudioBtn.click();
+                }
             } else if (event.key === "r" && isRevealed && pronPractice) {
                 event.preventDefault();
                 pronPractice.toggleRecord();
             } else if (event.key === "c" && isRevealed && pronPractice) {
                 event.preventDefault();
                 pronPractice.playCompare();
-            } else if (event.key === "h" && !isRevealed) {
+            } else if (event.key === "h" && !isRevealed && !isMeaningMode) {
                 event.preventDefault();
                 showNextHint();
             } else if (event.key === "s" && !isRevealed) {

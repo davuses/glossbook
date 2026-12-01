@@ -14,3 +14,9 @@ admin_password_hash = "$argon2id$..."
 # Optional bootstrap-only API token (migrated into the admin's /account tokens
 # on first startup; manage per-device tokens in /account afterwards).
 # api_token = "replace-with-a-random-token-at-least-32-characters"
+
+# Optional Gemini AI configuration (enables Pronunciation Grading & AI Draft
+# definitions). Can also be provided via GEMINI_API_KEY / DICTIONARY_GEMINI_API_KEY.
+# [ai]
+# gemini_api_key = "your-gemini-api-key"
+# model = "gemini-4-hydrogen"

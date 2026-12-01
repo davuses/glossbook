@@ -8,6 +8,7 @@ from argparse import ArgumentParser
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fsrs import Card as FsrsCard, Rating as FsrsRating, Scheduler as FsrsScheduler, State as FsrsState
 from sqlalchemy import (
@@ -18,6 +19,7 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    case,
     create_engine,
     event,
     exists,
@@ -42,7 +44,8 @@ from sqlalchemy.orm import (
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-VALID_REVIEW_MODES = frozenset({"cloze", "meaning"})
+VALID_REVIEW_MODES = frozenset({"cloze", "meaning", "listen"})
+MASTERED_STABILITY_DAYS = 21.0
 _FSRS_RELEARNING_STEP_SECONDS = 600
 _FSRS_SCHEDULER = FsrsScheduler(
     learning_steps=(),
@@ -133,6 +136,15 @@ class ReviewStateRecord:
     lapses: int
     due_at: int
     last_review_at: int | None
+
+
+@dataclass(frozen=True)
+class ReviewProgressSummary:
+    reviewed_today: int
+    streak_days: int
+    learning_cards: int
+    mastered_cards: int
+    studied_cards: int
 
 
 @dataclass(frozen=True)
@@ -352,6 +364,30 @@ class ReviewState(Base):
     lapses: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     due_at: Mapped[int] = mapped_column(Integer, nullable=False)
     last_review_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class ReviewLog(Base):
+    """Append-only review grading log for daily habit counts & streaks.
+
+    Uses UTC epoch timestamps so local-day boundaries can always be computed
+    accurately in the user's current IANA timezone without baking server TZ.
+    """
+
+    __tablename__ = "review_log"
+    __table_args__ = (
+        Index("ix_review_log_user_reviewed_at", "user_id", "reviewed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False
+    )
+    entry_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("question.id", ondelete="SET NULL"), nullable=True
+    )
+    mode: Mapped[str] = mapped_column(String, nullable=False)
+    grade: Mapped[str] = mapped_column(String, nullable=False)
+    reviewed_at: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class Definition(Base):
@@ -1601,6 +1637,15 @@ def db_grade_review_card(
             row.due_at = current_time + _FSRS_RELEARNING_STEP_SECONDS
             row.last_review_at = current_time
             entry.last_review = current_time
+            session.add(
+                ReviewLog(
+                    user_id=user_id,
+                    entry_id=entry_id,
+                    mode=mode,
+                    grade=grade,
+                    reviewed_at=current_time,
+                )
+            )
             session.commit()
             return _to_review_state_record(row)
 
@@ -1677,8 +1722,181 @@ def db_grade_review_card(
                 entry.last_visit = current_time
                 entry.visit_count = (entry.visit_count or 0) + 1
 
+        session.add(
+            ReviewLog(
+                user_id=user_id,
+                entry_id=entry_id,
+                mode=mode,
+                grade=grade,
+                reviewed_at=current_time,
+            )
+        )
         session.commit()
         return _to_review_state_record(row)
+
+
+def _resolve_tz(tz_name: str | None) -> timezone | ZoneInfo:
+    if tz_name:
+        clean = tz_name.strip()
+        if clean and len(clean) <= 64:
+            try:
+                return ZoneInfo(clean)
+            except (ZoneInfoNotFoundError, KeyError, ValueError):
+                pass
+    return timezone.utc
+
+
+def db_count_due_definition_mode_reviews(
+    user_id: int,
+    mode: str,
+    *,
+    now: int | None = None,
+) -> int:
+    """Count FSRS-due cards directly in SQL for definition-backed modes
+    ('meaning', 'listen') without running Python sentence-pool regexes."""
+    if mode not in VALID_REVIEW_MODES:
+        return 0
+    current_time = int(time.time()) if now is None else int(now)
+    has_def = exists(
+        select(Definition.id).where(
+            Definition.question_id == Entry.id,
+            func.trim(Definition.text) != "",
+        )
+    )
+    with Session(engine) as session:
+        count = (
+            session.query(func.count(ReviewState.entry_id))
+            .join(Entry, ReviewState.entry_id == Entry.id)
+            .filter(
+                ReviewState.user_id == user_id,
+                ReviewState.mode == mode,
+                ReviewState.due_at <= current_time,
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+                has_def,
+            )
+            .scalar()
+        )
+        return int(count or 0)
+
+
+def db_get_review_progress(
+    user_id: int,
+    *,
+    tz_name: str | None = None,
+    now: int | None = None,
+) -> ReviewProgressSummary:
+    """Return daily review count (distinct cards today), active streak in local
+    calendar days, and Learning vs Mastered studied-card counts."""
+    current_time = int(time.time()) if now is None else int(now)
+    tz = _resolve_tz(tz_name)
+    local_now = datetime.fromtimestamp(current_time, tz=tz)
+    today_date = local_now.date()
+    today_start_ts = int(
+        datetime(today_date.year, today_date.month, today_date.day, tzinfo=tz).timestamp()
+    )
+    yesterday_date = today_date - timedelta(days=1)
+
+    with Session(engine) as session:
+        # 1. Distinct (card, mode) graded since local midnight so in-session
+        #    Again -> Got it retries do not double-count, while deleted entries
+        #    stay distinct via -ReviewLog.id.
+        today_rows = (
+            session.query(ReviewLog.id, ReviewLog.entry_id, ReviewLog.mode)
+            .filter(
+                ReviewLog.user_id == user_id,
+                ReviewLog.reviewed_at >= today_start_ts,
+                ReviewLog.reviewed_at <= current_time,
+            )
+            .all()
+        )
+        reviewed_today = len(
+            {
+                (row.entry_id if row.entry_id is not None else -row.id, row.mode)
+                for row in today_rows
+            }
+        )
+
+        # 2. Streak: walk ReviewLog timestamps descending in chunks using the
+        #    (user_id, reviewed_at) index; stop as soon as a calendar day gap appears.
+        streak_days = 0
+        expected_date = None
+        last_seen_date = None
+        batch_size = 500
+        offset = 0
+        while True:
+            ts_rows = (
+                session.query(ReviewLog.reviewed_at)
+                .filter(
+                    ReviewLog.user_id == user_id,
+                    ReviewLog.reviewed_at <= current_time,
+                )
+                .order_by(ReviewLog.reviewed_at.desc())
+                .limit(batch_size)
+                .offset(offset)
+                .all()
+            )
+            if not ts_rows:
+                break
+            done = False
+            for (ts,) in ts_rows:
+                day = datetime.fromtimestamp(ts, tz=tz).date()
+                if day == last_seen_date:
+                    continue
+                last_seen_date = day
+                if expected_date is None:
+                    if day == today_date:
+                        streak_days = 1
+                        expected_date = today_date - timedelta(days=1)
+                    elif day == yesterday_date:
+                        streak_days = 1
+                        expected_date = yesterday_date - timedelta(days=1)
+                    else:
+                        done = True
+                        break
+                elif day == expected_date:
+                    streak_days += 1
+                    expected_date = expected_date - timedelta(days=1)
+                elif day < expected_date:
+                    done = True
+                    break
+            if done or len(ts_rows) < batch_size:
+                break
+            offset += batch_size
+
+        # 3. Mastery breakdown across active studied cards (Learning vs Mastered).
+        mastered_expr = case(
+            (
+                (ReviewState.state == int(FsrsState.Review.value))
+                & (ReviewState.stability >= MASTERED_STABILITY_DAYS),
+                1,
+            ),
+            else_=0,
+        )
+        row = (
+            session.query(
+                func.count(ReviewState.entry_id),
+                func.coalesce(func.sum(mastered_expr), 0),
+            )
+            .join(Entry, ReviewState.entry_id == Entry.id)
+            .filter(
+                ReviewState.user_id == user_id,
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+            )
+            .first()
+        )
+        studied_cards = int(row[0] or 0) if row else 0
+        mastered_cards = int(row[1] or 0) if row else 0
+        learning_cards = max(0, studied_cards - mastered_cards)
+
+    return ReviewProgressSummary(
+        reviewed_today=reviewed_today,
+        streak_days=streak_days,
+        learning_cards=learning_cards,
+        mastered_cards=mastered_cards,
+        studied_cards=studied_cards,
+    )
 
 
 def db_get_definition_by_id(user_id: int, definition_id: int):

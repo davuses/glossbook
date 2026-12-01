@@ -6,6 +6,31 @@ from typing import Any
 
 CHANGELOG_ENTRIES: list[dict[str, Any]] = [
     {
+        "id": "2026-12-02-progress-listen-ai",
+        "date": "2026-12-02",
+        "tag": "new",
+        "en": {
+            "title": "Daily Progress, Listening / Dictation Mode & Gemini AI Coach",
+            "summary": "Track daily review habits on Today Desk, train audio-first recall in Listen mode, and get optional Gemini AI pronunciation coaching & draft definitions.",
+            "items": [
+                "Today Desk progress strip: see how many cards you reviewed today, your local-timezone study streak, and your FSRS Learning vs Mastered breakdown.",
+                "Listening / Dictation mode (/review?mode=listen): hear words at 1× or 0.75× slow speed, type what you hear with typo tolerance, and use homophone-aware progressive hints.",
+                "Optional Gemini AI Pronunciation Grading: tap Grade (or press g) after recording your voice on any entry sheet or Review card for stress & phoneme coaching.",
+                "Optional AI Draft definitions on Capture Inbox, Add Entry, and entry sheets — tailored to your captured context without overwriting your sentences.",
+            ],
+        },
+        "zh-CN": {
+            "title": "学习进度、听写模式与 Gemini AI 教练",
+            "summary": "「今日」页新增每日复习统计与掌握度进度条，专注复习新增听写模式，并支持可选的 Gemini AI 发音点评与释义草稿。",
+            "items": [
+                "「今日」页学习进度：直观展示今日已复习卡片数、本地时区连续打卡天数，以及 FSRS「学习中 / 已掌握」分布。",
+                "听写模式（/review?mode=listen）：支持常速与 0.75× 慢速听音拼写、单字母笔误容错，以及针对同音词优化的渐进提示。",
+                "可选 Gemini AI 发音评分：在词条页或复习卡片录音后点击「AI 评分」（或按 g），即时获取重音与音素改进建议。",
+                "可选 AI 释义草稿：在收集箱、新增词条与词条释义编辑区一键生成贴合语境的释义与例句，绝不覆盖已抓取的原句。",
+            ],
+        },
+    },
+    {
         "id": "2026-12-01-srs-and-review-modes",
         "date": "2026-12-01",
         "tag": "new",

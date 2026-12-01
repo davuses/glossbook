@@ -44,6 +44,37 @@
     </div>
     {% endif %}
 
+    {% if entries_count > 0 %}
+    <section class="today-progress" aria-label="{{ t('dash.progress_aria') }}">
+        <div class="today-progress-stats">
+            <div class="today-stat">
+                <span class="today-stat-value">{{ review_progress.reviewed_today }}</span>
+                <span class="today-stat-label">{{ t('dash.stat_today') }}</span>
+            </div>
+            <div class="today-stat">
+                <span class="today-stat-value">{{ t('dash.streak_one' if review_progress.streak_days == 1 else 'dash.streak_many', n=review_progress.streak_days) }}</span>
+                <span class="today-stat-label">{{ t('dash.stat_streak') }}</span>
+            </div>
+            <div class="today-stat today-stat--mastery">
+                <span class="today-stat-value">
+                    {% if review_progress.studied_cards > 0 %}
+                    {{ t('dash.mastery_counts', learning=review_progress.learning_cards, mastered=review_progress.mastered_cards) }}
+                    {% else %}
+                    {{ t('dash.mastery_empty') }}
+                    {% endif %}
+                </span>
+                <span class="today-stat-label">{{ t('dash.stat_mastery') }}</span>
+            </div>
+        </div>
+        {% if review_progress.studied_cards > 0 %}
+        {% set mastered_pct = ((review_progress.mastered_cards * 100) / review_progress.studied_cards) | round(1) %}
+        <div class="mastery-bar" role="img" aria-label="{{ t('dash.mastery_bar_aria', mastered=review_progress.mastered_cards, learning=review_progress.learning_cards, total=review_progress.studied_cards) }}">
+            <span class="mastery-bar-fill" style="width: {{ mastered_pct }}%"></span>
+        </div>
+        {% endif %}
+    </section>
+    {% endif %}
+
     {% block dashboard_widgets %}
     <section class="today-study-stage">
         <div class="stage-header">

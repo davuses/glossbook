@@ -16,7 +16,7 @@
     <div class="zen-topbar-right">
         <details class="zen-options-menu" id="review-options-menu">
             <summary class="button button-ghost button-sm zen-options-trigger" aria-label="{{ t('review.options') }}">
-                <span>{{ t('review.mode_meaning' if review_mode == 'meaning' else 'review.mode_cloze') }}</span>
+                <span>{{ t('review.mode_listen' if review_mode == 'listen' else ('review.mode_meaning' if review_mode == 'meaning' else 'review.mode_cloze')) }}</span>
                 <span class="zen-options-sep" aria-hidden="true">&middot;</span>
                 <span>{{ session_size }}</span>
                 <svg class="nav-caret" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
@@ -27,19 +27,20 @@
                 <div class="zen-options-group">
                     <span class="zen-options-label">{{ t('review.mode_label') }}</span>
                     <div class="zen-size-segmented" role="group" aria-label="{{ t('review.mode_label') }}">
-                        <a class="zen-size-link{% if review_mode != 'meaning' %} active{% endif %}" href="/review?mode=cloze&amp;size={{ session_size }}">{{ t('review.mode_cloze') }}</a>
+                        <a class="zen-size-link{% if review_mode == 'cloze' %} active{% endif %}" href="/review?mode=cloze&amp;size={{ session_size }}">{{ t('review.mode_cloze') }}</a>
                         <a class="zen-size-link{% if review_mode == 'meaning' %} active{% endif %}" href="/review?mode=meaning&amp;size={{ session_size }}">{{ t('review.mode_meaning') }}</a>
+                        <a class="zen-size-link{% if review_mode == 'listen' %} active{% endif %}" href="/review?mode=listen&amp;size={{ session_size }}">{{ t('review.mode_listen') }}</a>
                     </div>
                 </div>
                 <div class="zen-options-group">
                     <span class="zen-options-label">{{ t('review.size_label') }}</span>
                     <div class="zen-size-segmented" role="group" aria-label="{{ t('review.size_label') }}">
                         {% for sz in (10, 20, 30) %}
-                        <a class="zen-size-link{% if session_size == sz %} active{% endif %}" href="/review?{% if review_mode == 'meaning' %}mode=meaning&amp;{% endif %}size={{ sz }}">{{ sz }}</a>
+                        <a class="zen-size-link{% if session_size == sz %} active{% endif %}" href="/review?{% if review_mode != 'cloze' %}mode={{ review_mode }}&amp;{% endif %}size={{ sz }}">{{ sz }}</a>
                         {% endfor %}
                     </div>
                 </div>
-                {% if review_mode != 'meaning' %}
+                {% if review_mode == 'cloze' %}
                 <label class="zen-options-toggle" for="review-type-toggle">
                     <input type="checkbox" id="review-type-toggle">
                     <span>{{ t('review.type_mode_label') }}</span>
@@ -73,15 +74,27 @@
             <p class="review-meaning-cue">{{ t('review.meaning_prompt_cue') }}</p>
         </div>
 
-        <p class="quiz-sentence" id="review-sentence">{{ cards_json[0].blanked_sentence }}</p>
+        <div class="review-listen-prompt" id="review-listen-prompt"{% if review_mode != 'listen' %} hidden{% endif %}>
+            <div class="review-listen-controls">
+                <button type="button" class="button review-listen-play-btn" id="review-listen-play-btn" aria-label="{{ t('review.listen_play_aria') }}">
+                    <svg class="icon-play" aria-hidden="true"><use href="#icon-audio-play"/></svg>
+                    <svg class="icon-pause" aria-hidden="true"><use href="#icon-audio-pause"/></svg>
+                    <span>{{ t('review.listen_play_btn') }}</span>
+                </button>
+                <button type="button" class="button review-listen-slow-btn" id="review-listen-slow-btn" title="{{ t('review.listen_slow_title') }}">0.75&times;</button>
+            </div>
+            <p class="review-listen-cue">{{ t('review.listen_prompt_cue') }}</p>
+        </div>
+
+        <p class="quiz-sentence" id="review-sentence"{% if review_mode == 'listen' %} hidden{% endif %}>{% if review_mode == 'cloze' %}{{ cards_json[0].blanked_sentence }}{% endif %}</p>
         <p class="review-hint-box" id="review-hint-box" hidden></p>
 
-        <form class="review-type-form" id="review-type-form" hidden>
+        <form class="review-type-form" id="review-type-form"{% if review_mode != 'listen' %} hidden{% endif %}>
             <input type="text"
                 class="review-type-input"
                 id="review-type-input"
-                placeholder="{{ t('review.type_placeholder') }}"
-                aria-label="{{ t('review.type_placeholder') }}"
+                placeholder="{{ t('review.listen_type_placeholder' if review_mode == 'listen' else 'review.type_placeholder') }}"
+                aria-label="{{ t('review.listen_type_placeholder' if review_mode == 'listen' else 'review.type_placeholder') }}"
                 autocomplete="off"
                 autocorrect="off"
                 autocapitalize="off"
@@ -90,7 +103,7 @@
         </form>
 
         <div class="quiz-actions" id="review-prompt-actions">
-            <button type="button" class="button button-primary" id="review-reveal-btn">{{ t('quiz.show_answer') }}</button>
+            <button type="button" class="button {% if review_mode == 'listen' %}button-ghost{% else %}button-primary{% endif %}" id="review-reveal-btn">{{ t('quiz.show_answer') }}</button>
             <button type="button" class="button button-ghost" id="review-hint-btn"><span id="review-hint-label">{{ t('review.hint') }}</span> <kbd>h</kbd></button>
             <button type="button" class="button button-ghost" id="review-skip-btn">{{ t('review.skip') }}</button>
         </div>
@@ -122,12 +135,18 @@
                         <span class="pron-playback" data-pron-playback hidden>
                             <button type="button" class="pron-pill pron-pill--compare" data-pron-compare title="{{ t('pron.compare_title') }}">{{ t('pron.compare') }}</button>
                             <button type="button" class="pron-pill" data-pron-mine title="{{ t('pron.mine_title') }}">{{ t('pron.mine') }}</button>
+                            {% if ai_enabled %}
+                            <button type="button" class="pron-pill pron-pill--grade" data-pron-grade title="{{ t('pron.grade_title') }}">{{ t('pron.grade') }}</button>
+                            {% endif %}
                             <button type="button" class="pron-clear-btn" data-pron-clear aria-label="{{ t('pron.clear') }}" title="{{ t('pron.clear') }}">&times;</button>
                         </span>
                     </span>
                 </div>
                 <a class="button button-ghost button-sm" id="review-open-entry" href="#" target="_blank" rel="noopener">{{ t('review.open_entry') }}</a>
             </div>
+            {% if ai_enabled %}
+            <div class="pron-feedback pron-feedback--review" id="review-pron-feedback" data-pron-feedback role="status" hidden></div>
+            {% endif %}
 
             <div class="markdown-body review-definition" id="review-definition" hidden></div>
             <p class="review-no-definition" id="review-no-definition" hidden>
@@ -142,8 +161,8 @@
 
         <p class="review-shortcuts">
             <kbd>Space</kbd> {{ t('review.shortcuts_reveal') }}
-            <span id="review-hint-unrevealed">{% if review_mode == 'meaning' %}&middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }}{% else %}&middot; <kbd>h</kbd> {{ t('review.shortcuts_hint') }}{% endif %} &middot; <kbd>s</kbd> {{ t('review.shortcuts_skip') }}</span>
-            <span id="review-hint-revealed" hidden>&middot; <kbd>1</kbd> / <kbd>a</kbd> {{ t('review.shortcuts_again') }} &middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }} &middot; <kbd>r</kbd> {{ t('review.shortcuts_record') }} &middot; <kbd>c</kbd> {{ t('review.shortcuts_compare') }}</span>
+            <span id="review-hint-unrevealed">{% if review_mode == 'meaning' %}&middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }}{% elif review_mode == 'listen' %}&middot; <kbd>Alt+P</kbd> {{ t('review.shortcuts_audio') }} &middot; <kbd>h</kbd> {{ t('review.shortcuts_hint') }}{% else %}&middot; <kbd>h</kbd> {{ t('review.shortcuts_hint') }}{% endif %} &middot; <kbd>s</kbd> {{ t('review.shortcuts_skip') }}</span>
+            <span id="review-hint-revealed" hidden>&middot; <kbd>1</kbd> / <kbd>a</kbd> {{ t('review.shortcuts_again') }} &middot; <kbd>p</kbd> {{ t('review.shortcuts_audio') }} &middot; <kbd>r</kbd> {{ t('review.shortcuts_record') }} &middot; <kbd>c</kbd> {{ t('review.shortcuts_compare') }}{% if ai_enabled %} &middot; <kbd>g</kbd> {{ t('pron.grade') | lower }}{% endif %}</span>
             &middot; <kbd>o</kbd> {{ t('review.shortcuts_open') }}
         </p>
     </section>
@@ -183,6 +202,8 @@
         const reviewMode = (stageEl && stageEl.dataset.reviewMode) || "cloze";
         const initialDueCount = Number((stageEl && stageEl.dataset.dueCount) || 0);
         const isMeaningMode = reviewMode === "meaning";
+        const isListenMode = reviewMode === "listen";
+        const isClozeMode = !isMeaningMode && !isListenMode;
 
         const counterEl = document.getElementById("review-counter");
         const progressFillEl = document.getElementById("review-progress-fill");
@@ -191,6 +212,9 @@
         const promptHeadwordEl = document.getElementById("review-prompt-headword");
         const promptIpaEl = document.getElementById("review-prompt-ipa");
         const promptAudioBtn = document.getElementById("review-prompt-audio-btn");
+        const listenPromptEl = document.getElementById("review-listen-prompt");
+        const listenPlayBtn = document.getElementById("review-listen-play-btn");
+        const listenSlowBtn = document.getElementById("review-listen-slow-btn");
         const sentenceEl = document.getElementById("review-sentence");
         const hintBoxEl = document.getElementById("review-hint-box");
         const typeToggleEl = document.getElementById("review-type-toggle");
@@ -238,7 +262,11 @@
 
         const TYPE_STORAGE_KEY = "glossbook_review_typing";
         let typingEnabled = false;
-        if (!isMeaningMode && typeToggleEl) {
+        let hasUserGesture = false;
+        document.addEventListener("pointerdown", function () { hasUserGesture = true; }, { once: true });
+        document.addEventListener("keydown", function () { hasUserGesture = true; }, { once: true });
+
+        if (isClozeMode && typeToggleEl) {
             try {
                 typingEnabled = localStorage.getItem(TYPE_STORAGE_KEY) === "1";
             } catch (_) {}
@@ -319,9 +347,13 @@
             return { kind: "wrong", raw: typedRaw.trim() };
         }
 
+        function isTypingActive() {
+            return isListenMode || (isClozeMode && typingEnabled);
+        }
+
         function syncTypingPrompt() {
             if (!typeFormEl || !typeInputEl) return;
-            const showInput = !isMeaningMode && typingEnabled && !isRevealed && index < deck.length;
+            const showInput = isTypingActive() && !isRevealed && index < deck.length;
             typeFormEl.hidden = !showInput;
             if (showInput) {
                 typeInputEl.value = "";
@@ -341,7 +373,9 @@
             pronEl && typeof createPronunciationPractice === "function"
                 ? createPronunciationPractice(pronEl, {
                       getWord: () => (index < deck.length ? deck[index].headword || "" : ""),
+                      getIpa: () => (index < deck.length ? deck[index].ipa || "" : ""),
                       getRefButton: () => audioBtn,
+                      feedbackEl: document.getElementById("review-pron-feedback"),
                   })
                 : null;
 
@@ -394,6 +428,7 @@
 
             if (isMeaningMode) {
                 if (meaningPromptEl) meaningPromptEl.hidden = false;
+                if (listenPromptEl) listenPromptEl.hidden = true;
                 if (promptHeadwordEl) promptHeadwordEl.textContent = card.headword || "";
                 if (promptIpaEl) promptIpaEl.textContent = card.ipa ? "/" + card.ipa + "/" : "";
                 if (card.sentence_parts && card.sentence_parts.length > 0) {
@@ -410,8 +445,29 @@
                     sentenceEl.hidden = true;
                 }
                 if (hintBtn) hintBtn.hidden = true;
+            } else if (isListenMode) {
+                if (meaningPromptEl) meaningPromptEl.hidden = true;
+                if (listenPromptEl) listenPromptEl.hidden = false;
+                sentenceEl.textContent = "";
+                sentenceEl.hidden = true;
+                if (hintBtn) {
+                    const hasContext = Boolean(
+                        (card.sentence_parts && card.sentence_parts.length > 0) ||
+                        card.meaning_hint
+                    );
+                    const hasAnyHint = hasContext || Boolean(card.letter_hint);
+                    hintBtn.hidden = !hasAnyHint;
+                    hintBtn.disabled = false;
+                    if (hintLabelEl) {
+                        hintLabelEl.textContent = uiText("review_hint", null, "Hint");
+                    }
+                }
+                if (hasUserGesture && listenPlayBtn) {
+                    playWordPronunciation(card.headword || "", listenPlayBtn, { toggle: false });
+                }
             } else {
                 if (meaningPromptEl) meaningPromptEl.hidden = true;
+                if (listenPromptEl) listenPromptEl.hidden = true;
                 sentenceEl.hidden = false;
                 renderClozeSentence(
                     sentenceEl,
@@ -440,6 +496,58 @@
         function showNextHint() {
             if (isMeaningMode || isRevealed || index >= deck.length) return;
             const card = deck[index];
+            if (isListenMode) {
+                const hasSentence = Boolean(card.sentence_parts && card.sentence_parts.length > 0);
+                if (hintLevel === 0) {
+                    if (hasSentence) {
+                        hintLevel = 1;
+                        renderClozeSentence(
+                            sentenceEl,
+                            card.sentence_parts,
+                            card.sentence_matches || [],
+                            false,
+                            card.blanked_sentence
+                        );
+                        sentenceEl.hidden = false;
+                        if (hintBtn) {
+                            if (card.letter_hint) {
+                                if (hintLabelEl) {
+                                    hintLabelEl.textContent = uiText("review_hint_letters", null, "Letters hint");
+                                }
+                            } else {
+                                hintBtn.hidden = true;
+                            }
+                        }
+                        return;
+                    }
+                    if (card.meaning_hint && hintBoxEl) {
+                        hintLevel = 1;
+                        hintBoxEl.textContent = card.meaning_hint;
+                        hintBoxEl.hidden = false;
+                        if (hintBtn) {
+                            if (card.letter_hint) {
+                                if (hintLabelEl) {
+                                    hintLabelEl.textContent = uiText("review_hint_letters", null, "Letters hint");
+                                }
+                            } else {
+                                hintBtn.hidden = true;
+                            }
+                        }
+                        return;
+                    }
+                }
+                if (hintLevel < 2 && card.letter_hint && hintBoxEl) {
+                    hintLevel = 2;
+                    if (!hasSentence && card.meaning_hint && !hintBoxEl.hidden) {
+                        hintBoxEl.textContent = card.letter_hint + " — " + card.meaning_hint;
+                    } else {
+                        hintBoxEl.textContent = card.letter_hint;
+                    }
+                    hintBoxEl.hidden = false;
+                    if (hintBtn) hintBtn.hidden = true;
+                }
+                return;
+            }
             if (hintLevel === 0 && card.letter_hint) {
                 hintLevel = 1;
                 renderClozeSentence(
@@ -477,9 +585,10 @@
             }
             if (typeFormEl) typeFormEl.hidden = true;
             if (hintBoxEl) hintBoxEl.hidden = true;
+            if (listenPromptEl) listenPromptEl.hidden = true;
 
             const card = deck[index];
-            if (!isMeaningMode) {
+            if (isClozeMode) {
                 renderClozeSentence(
                     sentenceEl,
                     card.sentence_parts || [],
@@ -487,6 +596,21 @@
                     true,
                     card.blanked_sentence
                 );
+                sentenceEl.hidden = false;
+            } else if (isListenMode) {
+                if (card.sentence_parts && card.sentence_parts.length > 0) {
+                    renderClozeSentence(
+                        sentenceEl,
+                        card.sentence_parts,
+                        card.sentence_matches || [],
+                        true,
+                        card.blanked_sentence
+                    );
+                    sentenceEl.hidden = false;
+                } else {
+                    sentenceEl.textContent = "";
+                    sentenceEl.hidden = true;
+                }
             }
             headwordEl.textContent = card.headword;
             ipaEl.textContent = card.ipa ? "/" + card.ipa + "/" : "";
@@ -656,10 +780,32 @@
 
         showCard(0);
 
+        function playListenPrompt({ slow = false } = {}) {
+            if (!isListenMode || isRevealed || index >= deck.length) return;
+            const btn = slow && listenSlowBtn ? listenSlowBtn : listenPlayBtn;
+            if (!btn) return;
+            playWordPronunciation(deck[index].headword || "", btn, {
+                toggle: false,
+                rate: slow ? 0.75 : 1,
+            });
+        }
+
         if (promptAudioBtn) {
             promptAudioBtn.addEventListener("click", () => {
                 if (index >= deck.length) return;
                 playWordPronunciation(deck[index].headword || "", promptAudioBtn);
+            });
+        }
+        if (listenPlayBtn) {
+            listenPlayBtn.addEventListener("click", () => {
+                hasUserGesture = true;
+                playListenPrompt({ slow: false });
+            });
+        }
+        if (listenSlowBtn) {
+            listenSlowBtn.addEventListener("click", () => {
+                hasUserGesture = true;
+                playListenPrompt({ slow: true });
             });
         }
         if (audioBtn) {
@@ -672,6 +818,11 @@
             typeFormEl.addEventListener("submit", function (event) {
                 event.preventDefault();
                 if (isRevealed || index >= deck.length) return;
+                if (isListenMode && !typeInputEl.value.trim()) {
+                    hasUserGesture = true;
+                    playListenPrompt({ slow: false });
+                    return;
+                }
                 const typedEval = evaluateTypedAnswer(typeInputEl.value, deck[index]);
                 revealCurrentCard({ typedEval: typedEval });
             });
@@ -680,12 +831,22 @@
                 if (event.key === "Escape") {
                     event.preventDefault();
                     typeInputEl.blur();
+                    return;
+                }
+                if (isListenMode && !isRevealed) {
+                    const isAltP = event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "p";
+                    const isCtrlSpace = event.ctrlKey && !event.altKey && !event.metaKey && event.code === "Space";
+                    if (isAltP || isCtrlSpace) {
+                        event.preventDefault();
+                        hasUserGesture = true;
+                        playListenPrompt({ slow: event.shiftKey });
+                    }
                 }
             });
         }
         revealBtn.addEventListener("click", () => {
             const typedEval =
-                !isMeaningMode && typingEnabled && typeInputEl
+                isTypingActive() && typeInputEl
                     ? evaluateTypedAnswer(typeInputEl.value, deck[index])
                     : null;
             revealCurrentCard({ typedEval: typedEval });
@@ -696,7 +857,18 @@
         nextBtn.addEventListener("click", gotItCurrentCard);
 
         document.addEventListener("keydown", function (event) {
-            if (event.repeat || event.isComposing || event.keyCode === 229 || shouldIgnoreShortcut(event)) return;
+            if (event.repeat || event.isComposing || event.keyCode === 229) return;
+            if (isListenMode && !isRevealed && index < deck.length) {
+                const isAltP = event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "p";
+                const isCtrlSpace = event.ctrlKey && !event.altKey && !event.metaKey && event.code === "Space";
+                if (isAltP || isCtrlSpace) {
+                    event.preventDefault();
+                    hasUserGesture = true;
+                    playListenPrompt({ slow: event.shiftKey });
+                    return;
+                }
+            }
+            if (shouldIgnoreShortcut(event)) return;
             if (
                 event.target instanceof Element &&
                 event.target.closest("a, .zen-topbar button, .zen-topbar a, .zen-topbar form, .zen-topbar summary, .pron-practice button, .audio-btn, #review-hint-btn")
@@ -732,13 +904,16 @@
             } else if (event.key === "2" && isRevealed) {
                 event.preventDefault();
                 gotItCurrentCard();
-            } else if (event.key === "p") {
+            } else if (event.key === "p" || event.key === "P") {
                 if (isRevealed && audioBtn) {
                     event.preventDefault();
                     audioBtn.click();
                 } else if (!isRevealed && isMeaningMode && promptAudioBtn) {
                     event.preventDefault();
                     promptAudioBtn.click();
+                } else if (!isRevealed && isListenMode) {
+                    event.preventDefault();
+                    playListenPrompt({ slow: event.shiftKey });
                 }
             } else if (event.key === "r" && isRevealed && pronPractice) {
                 event.preventDefault();
@@ -746,6 +921,9 @@
             } else if (event.key === "c" && isRevealed && pronPractice) {
                 event.preventDefault();
                 pronPractice.playCompare();
+            } else if (event.key === "g" && isRevealed && pronPractice && pronPractice.grade) {
+                event.preventDefault();
+                pronPractice.grade();
             } else if (event.key === "h" && !isRevealed && !isMeaningMode) {
                 event.preventDefault();
                 showNextHint();

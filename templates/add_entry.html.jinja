@@ -35,8 +35,59 @@
     </div>
     <div class="form-actions">
         <input type="submit" value="{{ t('form.save_entry') }}">
+        {% if ai_enabled %}
+        <button type="button" class="button button-ghost" id="add-entry-ai-draft">{{ t('ai.draft_btn') }}</button>
+        {% endif %}
         <a class="button button-ghost" href="/entries">{{ t('form.cancel') }}</a>
     </div>
 </form>
+{% if ai_enabled %}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const btn = document.getElementById("add-entry-ai-draft");
+    if (!btn) return;
+    btn.addEventListener("click", function () {
+        const wordEl = document.getElementById("word");
+        const ctxEl = document.getElementById("context");
+        const defEl = document.getElementById("definition_text");
+        const exEl = document.getElementById("example_text");
+        const word = wordEl ? wordEl.value.trim() : "";
+        if (!word) {
+            if (wordEl) wordEl.focus();
+            showToast(uiText("ai_enter_word_first", null, "Enter a word first."), { type: "error" });
+            return;
+        }
+        const origLabel = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = uiText("ai_drafting", null, "Drafting…");
+        requestAiDraft({
+            word: word,
+            context: ctxEl ? ctxEl.value.trim() : "",
+            compact: false,
+        })
+            .then((data) => {
+                let draftDef = (data.definition_md || "").trim();
+                if (data.nuance_note && data.nuance_note.trim()) {
+                    draftDef = draftDef ? draftDef + "\n\n*" + data.nuance_note.trim() + "*" : data.nuance_note.trim();
+                }
+                if (defEl && draftDef) {
+                    defEl.value = draftDef;
+                }
+                if (exEl && !exEl.value.trim() && data.example_sentence && data.example_sentence.trim()) {
+                    exEl.value = data.example_sentence.trim();
+                }
+                showToast(uiText("ai_draft_ready", null, "AI draft ready — review and save"));
+            })
+            .catch((err) => {
+                showToast((err && err.message) || uiText("ai_draft_failed", null, "Could not generate AI draft."), { type: "error" });
+            })
+            .finally(() => {
+                btn.disabled = false;
+                btn.textContent = origLabel;
+            });
+    });
+});
+</script>
+{% endif %}
 </main>
 {% endblock body %}

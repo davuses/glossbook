@@ -19,6 +19,16 @@
                 if (localStorage.getItem("glossbook_rail") === "collapsed") {
                     document.documentElement.setAttribute("data-rail", "collapsed");
                 }
+                if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+                    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                    if (tz && tz.length <= 64) {
+                        var encodedTz = encodeURIComponent(tz);
+                        if (document.cookie.indexOf("glossbook_tz=" + encodedTz) === -1) {
+                            var secureAttr = location.protocol === "https:" ? "; Secure" : "";
+                            document.cookie = "glossbook_tz=" + encodedTz + "; Path=/; Max-Age=31536000; SameSite=Lax" + secureAttr;
+                        }
+                    }
+                }
             } catch (_) {}
         })();
     </script>

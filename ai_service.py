@@ -1,0 +1,361 @@
+"""Gemini AI integration for Glossbook (Pronunciation Grading & Auto-Definitions).
+
+Uses the official ``google-genai`` SDK (>= 3.2.0) and the GA Interactions API
+with ``store=False`` (ephemeral audio/text, never retained server-side) and
+structured JSON outputs via Pydantic schemas.
+
+Configuration is server-level via ``config.toml`` ``[ai]`` or environment
+variables (``DICTIONARY_GEMINI_API_KEY`` / ``GEMINI_API_KEY`` and
+``DICTIONARY_GEMINI_MODEL``). All service functions also accept an explicit
+``api_key`` parameter so per-user BYOK can be layered on later without changing
+callers.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import threading
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from google import genai
+from pydantic import BaseModel, Field, ValidationError
+
+logger = logging.getLogger(__name__)
+
+AI_CONFIG_PATH = Path(__file__).with_name("config.toml")
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+AI_REQUEST_TIMEOUT_SECONDS = 25.0
+MAX_AUDIO_BYTES = 1_048_576  # 1 MiB cap for <= 6s clips
+
+ALLOWED_AUDIO_MIMES = frozenset(
+    {
+        "audio/webm",
+        "audio/ogg",
+        "audio/m4a",
+        "audio/wav",
+        "audio/mp3",
+        "audio/mpeg",
+        "audio/aac",
+        "audio/flac",
+    }
+)
+
+_MIME_ALIASES = {
+    "audio/mp4": "audio/m4a",
+    "audio/x-m4a": "audio/m4a",
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+    "audio/opus": "audio/ogg",
+}
+
+
+class AIServiceError(Exception):
+    """Base error for AI service failures."""
+
+
+class AINotConfiguredError(AIServiceError):
+    """Raised when no Gemini API key is configured."""
+
+
+class AIValidationError(AIServiceError):
+    """Raised on invalid input (unsupported audio MIME, empty payload, etc.)."""
+
+
+class AIUpstreamError(AIServiceError):
+    """Raised when the upstream Gemini API fails or returns invalid output."""
+
+
+@dataclass(frozen=True)
+class AISettings:
+    api_key: str
+    model: str
+
+
+class PronunciationGradeResult(BaseModel):
+    verdict: Literal["great", "close", "retry"] = Field(
+        description="Overall pronunciation verdict: 'great' (clear & natural), 'close' (intelligible with minor stress/sound issues), or 'retry' (mispronounced, wrong word, or silent/unclear)."
+    )
+    score: int = Field(
+        ge=0,
+        le=100,
+        description="Holistic pronunciation accuracy score from 0 to 100.",
+    )
+    heard: str = Field(
+        default="",
+        max_length=160,
+        description="What the speaker actually sounded like (word or phonetic approximation), or empty string if silent/noise.",
+    )
+    stress_ok: bool = Field(
+        description="Whether lexical stress landed on the right syllable(s)."
+    )
+    tips: list[str] = Field(
+        min_length=1,
+        max_length=3,
+        description="1 to 3 concise, concrete coaching points on sounds or syllable stress.",
+    )
+
+
+class DraftDefinitionResult(BaseModel):
+    part_of_speech: str = Field(
+        default="",
+        max_length=40,
+        description="Part of speech, e.g. 'noun', 'verb', 'adjective', 'phrasal verb', 'idiom'.",
+    )
+    definition_md: str = Field(
+        min_length=1,
+        max_length=1200,
+        description="Concise learner-friendly definition tailored to any supplied context.",
+    )
+    example_sentence: str = Field(
+        default="",
+        max_length=400,
+        description="One natural English example sentence containing the target word or phrase.",
+    )
+    nuance_note: str = Field(
+        default="",
+        max_length=300,
+        description="Optional short usage, collocation, or register note (empty string if unnecessary).",
+    )
+
+
+_client_cache_lock = threading.Lock()
+_client_cache: dict[str, genai.Client] = {}
+
+
+def load_ai_config(config_path: Path | None = None) -> dict[str, object]:
+    """Load the optional [ai] table from config.toml without failing when absent."""
+    path = config_path or AI_CONFIG_PATH
+    try:
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError as exc:
+        logger.warning("config.toml contains invalid TOML while reading [ai]: %s", exc)
+        return {}
+
+    ai_table = data.get("ai", {})
+    if not isinstance(ai_table, dict):
+        return {}
+    return ai_table
+
+
+def get_ai_settings() -> AISettings:
+    """Resolve Gemini API key & model from environment first, then config.toml [ai]."""
+    ai_cfg = load_ai_config()
+
+    cfg_key = ai_cfg.get("gemini_api_key", "")
+    cfg_key_str = cfg_key.strip() if isinstance(cfg_key, str) else ""
+    api_key = (
+        os.environ.get("DICTIONARY_GEMINI_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or cfg_key_str
+    ).strip()
+
+    cfg_model = ai_cfg.get("model", "")
+    cfg_model_str = cfg_model.strip() if isinstance(cfg_model, str) else ""
+    model = (
+        os.environ.get("DICTIONARY_GEMINI_MODEL")
+        or cfg_model_str
+        or DEFAULT_GEMINI_MODEL
+    ).strip() or DEFAULT_GEMINI_MODEL
+
+    return AISettings(api_key=api_key, model=model)
+
+
+def is_ai_configured() -> bool:
+    return bool(get_ai_settings().api_key)
+
+
+def normalize_audio_mime(raw_mime: str | None) -> str:
+    """Strip codec parameters (e.g. ';codecs=opus'), map aliases, and validate."""
+    if not raw_mime or not isinstance(raw_mime, str):
+        raise AIValidationError("Missing audio MIME type.")
+    base = raw_mime.split(";", 1)[0].strip().lower()
+    base = _MIME_ALIASES.get(base, base)
+    if base not in ALLOWED_AUDIO_MIMES:
+        raise AIValidationError(f"Unsupported audio format: {base or 'unknown'}")
+    return base
+
+
+def _get_client(api_key: str) -> genai.Client:
+    with _client_cache_lock:
+        client = _client_cache.get(api_key)
+        if client is None:
+            client = genai.Client(api_key=api_key)
+            if len(_client_cache) >= 8:
+                _client_cache.clear()
+            _client_cache[api_key] = client
+        return client
+
+
+def _resolve_credentials(
+    api_key: str | None = None, model: str | None = None
+) -> tuple[str, str]:
+    settings = get_ai_settings()
+    resolved_key = (api_key if api_key is not None else settings.api_key).strip()
+    if not resolved_key:
+        raise AINotConfiguredError(
+            "AI features are not configured on this server."
+        )
+    resolved_model = (model or settings.model or DEFAULT_GEMINI_MODEL).strip()
+    return resolved_key, resolved_model
+
+
+def grade_pronunciation(
+    *,
+    audio_bytes: bytes,
+    mime_type: str,
+    word: str,
+    ipa: str = "",
+    feedback_lang: str = "en",
+    api_key: str | None = None,
+    model: str | None = None,
+) -> PronunciationGradeResult:
+    """Grade an English learner's spoken pronunciation clip using Gemini."""
+    clean_word = " ".join((word or "").split())
+    if not clean_word or len(clean_word) > 120:
+        raise AIValidationError("Target word must be 1–120 characters.")
+    if not audio_bytes:
+        raise AIValidationError("Audio recording is empty.")
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise AIValidationError("Audio recording exceeds 1 MB limit.")
+
+    clean_mime = normalize_audio_mime(mime_type)
+    clean_ipa = " ".join((ipa or "").split())[:120]
+    use_zh = feedback_lang == "zh-CN"
+
+    resolved_key, resolved_model = _resolve_credentials(api_key=api_key, model=model)
+    client = _get_client(resolved_key)
+
+    lang_rule = (
+        "Write every item in 'tips' in concise, natural Simplified Chinese (keep IPA symbols and English example sounds in English)."
+        if use_zh
+        else "Write every item in 'tips' in concise, encouraging, actionable English."
+    )
+    system_instruction = (
+        "You are an expert English pronunciation coach evaluating a learner's short spoken recording "
+        "of a single target English word or phrase.\n"
+        "Strict rules:\n"
+        "1. Listen carefully to the actual audio. NEVER assume or hallucinate the target word.\n"
+        "2. If the audio is silent, background noise only, unintelligible, cut off, or clearly a different word, "
+        "set heard to '' (or the different word actually spoken), verdict to 'retry', score <= 30, and stress_ok to false.\n"
+        "3. Judge lexical stress, vowel quality, and consonant clarity realistically for American/British English.\n"
+        "4. Return 'great' (score 85–100) when clear and natural, 'close' (score 60–84) when understandable with fixable stress/sound issues, "
+        "or 'retry' (score 0–59) when unclear or wrong.\n"
+        f"5. Provide 1 to 3 short, specific tips (max ~18 words each). {lang_rule}"
+    )
+
+    prompt_lines = [f"Target English word/phrase: {clean_word}"]
+    if clean_ipa:
+        prompt_lines.append(f"Reference IPA: /{clean_ipa}/")
+    prompt_lines.append("Evaluate the learner's pronunciation in the attached audio clip.")
+
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+
+    try:
+        interaction = client.interactions.create(
+            model=resolved_model,
+            system_instruction=system_instruction,
+            input=[
+                {"type": "text", "text": "\n".join(prompt_lines)},
+                {"type": "audio", "data": b64_audio, "mime_type": clean_mime},
+            ],
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": PronunciationGradeResult.model_json_schema(),
+            },
+            store=False,
+            timeout=AI_REQUEST_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning("Gemini pronunciation grading failed: %s", type(exc).__name__)
+        raise AIUpstreamError("Pronunciation grading temporarily unavailable.") from exc
+
+    raw_text = getattr(interaction, "output_text", None)
+    if not raw_text:
+        raise AIUpstreamError("AI returned an empty pronunciation response.")
+
+    try:
+        return PronunciationGradeResult.model_validate_json(raw_text)
+    except ValidationError as exc:
+        logger.warning("Invalid JSON from Gemini pronunciation grading: %s", exc)
+        raise AIUpstreamError("AI returned an unreadable pronunciation response.") from exc
+
+
+def draft_definition(
+    *,
+    word: str,
+    context: str = "",
+    feedback_lang: str = "en",
+    compact: bool = False,
+    api_key: str | None = None,
+    model: str | None = None,
+) -> DraftDefinitionResult:
+    """Draft a concise learner definition + cloze-ready example sentence using Gemini."""
+    clean_word = " ".join((word or "").split())
+    if not clean_word or len(clean_word) > 120:
+        raise AIValidationError("Word must be 1–120 characters.")
+    clean_context = " ".join((context or "").split())[:1000]
+    use_zh = feedback_lang == "zh-CN"
+
+    resolved_key, resolved_model = _resolve_credentials(api_key=api_key, model=model)
+    client = _get_client(resolved_key)
+
+    format_rule = (
+        "Format definition_md as 1–2 crisp plain-text lines without Markdown headings or code blocks (plain text reads best in an inbox card)."
+        if compact
+        else "Format definition_md in crisp, scannable Markdown (e.g. **part of speech** followed by a concise definition, and 1–2 short bullet senses only if needed; no H1/H2 headings)."
+    )
+    lang_rule = (
+        "Give the definition in clear English followed by a brief Simplified Chinese gloss in parentheses (e.g. 'to persuade gently (劝说，哄)'), and write nuance_note in concise Simplified Chinese if helpful."
+        if use_zh
+        else "Write definition_md and nuance_note in clear, concise learner-friendly English."
+    )
+    system_instruction = (
+        "You are an expert English lexicographer writing personal vocabulary study cards for Glossbook.\n"
+        "Rules:\n"
+        "1. If a source context sentence is given, focus strictly on the sense of the word used in that context.\n"
+        f"2. {format_rule}\n"
+        f"3. {lang_rule}\n"
+        "4. example_sentence must be ONE natural, self-contained English sentence (10–22 words) that uses the exact target word or phrase naturally so it works in a fill-in-the-blank review quiz.\n"
+        "5. Keep nuance_note short (1 sentence max) or empty string if no register/collocation note is needed."
+    )
+
+    prompt_lines = [f"Target English word/phrase: {clean_word}"]
+    if clean_context:
+        prompt_lines.append(f"Source context: {clean_context}")
+    prompt_lines.append("Draft a vocabulary card definition and example sentence.")
+
+    try:
+        interaction = client.interactions.create(
+            model=resolved_model,
+            system_instruction=system_instruction,
+            input="\n".join(prompt_lines),
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": DraftDefinitionResult.model_json_schema(),
+            },
+            store=False,
+            timeout=AI_REQUEST_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning("Gemini draft definition failed: %s", type(exc).__name__)
+        raise AIUpstreamError("AI definition draft temporarily unavailable.") from exc
+
+    raw_text = getattr(interaction, "output_text", None)
+    if not raw_text:
+        raise AIUpstreamError("AI returned an empty definition response.")
+
+    try:
+        return DraftDefinitionResult.model_validate_json(raw_text)
+    except ValidationError as exc:
+        logger.warning("Invalid JSON from Gemini draft definition: %s", exc)
+        raise AIUpstreamError("AI returned an unreadable definition response.") from exc

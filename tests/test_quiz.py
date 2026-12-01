@@ -496,4 +496,165 @@ async def test_fsrs_grading_due_priority_meaning_mode_and_backup_roundtrip(
     assert lapsed_states[0].reps == 1
 
 
+@pytest.mark.anyio
+async def test_review_progress_habit_streak_and_mastery(client, admin_user):
+    """Track A: ReviewLog deduplicates same-day retries, survives entry deletion,
+    respects IANA timezones + yesterday streak anchoring, and separates Learning
+    vs Mastered cards cleanly on Today Desk."""
+    await _login(client)
+
+    e1 = database.db_add_entry(
+        admin_user.id,
+        "lucid",
+        definition_text="clear and easy to understand",
+        example_text="She gave a lucid explanation of the plan.",
+    )
+    e2 = database.db_add_entry(
+        admin_user.id,
+        "terse",
+        definition_text="brief and to the point",
+        example_text="His terse reply surprised the room.",
+    )
+    e3 = database.db_add_entry(
+        admin_user.id,
+        "transient",
+        definition_text="lasting only a short time",
+        example_text="The transient fog lifted before noon.",
+    )
+
+    # Anchor timestamps around 2026-12-02 00:30 Asia/Shanghai (2026-12-01 16:30 UTC)
+    # to verify IANA timezone day boundaries differ from UTC.
+    day_now = 1796142600  # 2026-12-01T16:30:00Z == 2026-12-02T00:30:00+08:00
+    day_minus_1 = day_now - 86400  # 2026-12-01 00:30 +08:00
+    day_minus_2 = day_now - 2 * 86400  # 2026-11-30 00:30 +08:00
+    day_minus_4 = day_now - 4 * 86400  # gap at day_minus_3!
+
+    # Historical streak logs: day-4 (before gap), day-2, day-1
+    assert database.db_grade_review_card(admin_user.id, e1, "cloze", "good", now=day_minus_4)
+    assert database.db_grade_review_card(admin_user.id, e1, "cloze", "good", now=day_minus_2)
+    assert database.db_grade_review_card(admin_user.id, e2, "cloze", "good", now=day_minus_1)
+
+    # Before today's first review: streak should anchor at yesterday (= 2 days: day-1 & day-2)
+    prog_before = database.db_get_review_progress(
+        admin_user.id, tz_name="Asia/Shanghai", now=day_now
+    )
+    assert prog_before.reviewed_today == 0
+    assert prog_before.streak_days == 2
+    assert prog_before.studied_cards == 2
+    assert prog_before.learning_cards == 2
+    assert prog_before.mastered_cards == 0
+
+    # Same-day retry (Again -> Good on e1 cloze) counts as 1 distinct card today, not 2
+    assert database.db_grade_review_card(admin_user.id, e1, "cloze", "again", now=day_now - 600)
+    assert database.db_grade_review_card(admin_user.id, e1, "cloze", "good", now=day_now - 300)
+    # Different mode on same entry counts separately; e3 graded then deleted keeps its log
+    assert database.db_grade_review_card(admin_user.id, e1, "meaning", "good", now=day_now - 200)
+    assert database.db_grade_review_card(admin_user.id, e3, "cloze", "good", now=day_now - 100)
+    assert database.db_delete_entry(admin_user.id, e3) is True
+
+    # Promote e2's cloze card to mastered (Review state + stability >= 21 days)
+    with database.Session(database.engine) as session:
+        rs = session.get(database.ReviewState, (e2, "cloze"))
+        assert rs is not None
+        rs.state = int(database.FsrsState.Review.value)
+        rs.stability = 30.0
+        session.commit()
+
+    prog_after = database.db_get_review_progress(
+        admin_user.id, tz_name="Asia/Shanghai", now=day_now
+    )
+    assert prog_after.reviewed_today == 3  # (e1,cloze), (e1,meaning), deleted e3
+    assert prog_after.streak_days == 3  # today + day-1 + day-2 (stops before gap at day-3)
+    assert prog_after.studied_cards == 3  # active cards: (e1,cloze), (e1,meaning), (e2,cloze)
+    assert prog_after.mastered_cards == 1
+    assert prog_after.learning_cards == 2
+
+    # Today Desk renders the progress strip cleanly
+    root_resp = await client.get("/")
+    assert root_resp.status_code == 200
+    assert "today-progress" in root_resp.text
+    assert "mastery-bar" in root_resp.text
+
+
+@pytest.mark.anyio
+async def test_listen_mode_review_session_and_grading(client, admin_user):
+    """Track C: Listen mode uses headword letter_hint (not inflected sentence match),
+    hides the sentence server-side to avoid spoilers, schedules independent FSRS
+    reviews, and round-trips through JSON export/import."""
+    import json
+
+    await _login(client)
+    csrf = _csrf_from_html((await client.get("/")).text)
+
+    e_verb = database.db_add_entry(
+        admin_user.id,
+        "compel",
+        definition_text="to force someone to do something",
+        example_text="New evidence compelled the board to reconsider.",
+    )
+    e_def_only = database.db_add_entry(
+        admin_user.id,
+        "ephemeral",
+        definition_text="lasting for a very short time",
+        example_text="",
+    )
+    utils.invalidate_quiz_pool_cache(admin_user.id)
+
+    resp = await client.get("/review?mode=listen&size=10")
+    assert resp.status_code == 200
+    assert 'data-review-mode="listen"' in resp.text
+    assert 'id="review-listen-prompt"' in resp.text
+    # Sentence must be hidden server-side on Listen mode to avoid first-frame spoiler
+    assert 'id="review-sentence" hidden' in resp.text
+    assert 'href="/review?mode=listen&amp;size=20"' in resp.text
+    assert 'id="review-type-toggle"' not in resp.text
+
+    match = re.search(
+        r'<script type="application/json" id="review-deck-data">(.*?)</script>',
+        resp.text,
+        re.DOTALL,
+    )
+    assert match
+    deck = json.loads(match.group(1))
+    by_id = {c["entry_id"]: c for c in deck}
+    assert e_verb in by_id and e_def_only in by_id
+    # letter_hint must reflect spoken headword "compel" (6 chars), not inflected "compelled" (9 chars)
+    assert by_id[e_verb]["letter_hint"] == utils.build_letter_hint("compel")
+    assert by_id[e_verb]["letter_hint"] != utils.build_letter_hint("compelled")
+
+    # Grade in listen mode via HTTP endpoint
+    grade_resp = await client.post(
+        f"/review/{e_verb}/grade",
+        json={"grade": "again", "mode": "listen"},
+        headers={"X-CSRF-Token": csrf, "Accept": "application/json"},
+    )
+    assert grade_resp.status_code == 200
+    assert grade_resp.json()["mode"] == "listen"
+
+    # Due count in listen mode uses fast SQL helper and routes Today Desk pill to mode=listen
+    future_now = int(database.time.time()) + 900
+    assert utils.count_due_reviews(admin_user.id, mode="listen", now=future_now) == 1
+    assert utils.count_due_reviews(admin_user.id, mode="cloze", now=future_now) == 0
+
+    with database.Session(database.engine) as session:
+        rs = session.get(database.ReviewState, (e_verb, "listen"))
+        assert rs is not None
+        rs.due_at = int(database.time.time()) - 60
+        session.commit()
+
+    root_resp = await client.get("/")
+    assert root_resp.status_code == 200
+    assert 'href="/review?mode=listen"' in root_resp.text
+
+    # Export -> import preserves listen mode state
+    export_resp = await client.get("/account/export.json")
+    assert export_resp.status_code == 200
+    other_user = database.db_create_user("listen-import-user", "hash")
+    parsed = utils.parse_user_import_json(export_resp.content)
+    database.db_import_user_data(other_user.id, parsed)
+    imported_listen = database.db_get_review_states_for_mode(other_user.id, "listen")
+    assert len(imported_listen) == 1
+
+
+
 

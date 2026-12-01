@@ -765,6 +765,97 @@ label {
   color: var(--ink);
 }
 
+.pron-pill--grade {
+  border-color: var(--border-strong, var(--border));
+  color: var(--heading);
+}
+
+.pron-pill--grade:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pron-pill--grade.is-loading {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.pron-feedback {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.pron-feedback--review {
+  margin-top: 0;
+  margin-bottom: 14px;
+}
+
+.pron-feedback-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.pron-verdict {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pron-verdict--great {
+  background: var(--accent-soft);
+  color: var(--accent-dark, var(--accent));
+}
+
+.pron-verdict--close {
+  background: var(--mark-bg);
+  color: var(--mark-ink);
+}
+
+.pron-verdict--retry {
+  background: var(--danger-soft, rgba(185, 28, 28, 0.1));
+  color: var(--danger);
+}
+
+.pron-feedback-score {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pron-feedback-heard {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.pron-feedback-stress {
+  font-size: 12px;
+  color: var(--mark-ink);
+  background: var(--mark-bg);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.pron-feedback-tips {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--ink);
+}
+
+.pron-feedback-tips li + li {
+  margin-top: 3px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pron-rec-dot {
     animation: none;
@@ -1695,6 +1786,73 @@ body.page-narrow .app-main > article {
 
 .queue-arrow {
   color: var(--muted);
+}
+
+.today-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.today-progress-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 14px 28px;
+}
+
+.today-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.today-stat--mastery {
+  margin-left: auto;
+  text-align: right;
+}
+
+.today-stat-value {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--heading);
+  font-variant-numeric: tabular-nums;
+}
+
+.today-stat-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.mastery-bar {
+  position: relative;
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.mastery-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s var(--ease);
+}
+
+@media (max-width: 560px) {
+  .today-stat--mastery {
+    margin-left: 0;
+    text-align: left;
+    flex-basis: 100%;
+  }
 }
 
 .today-study-stage {
@@ -2957,7 +3115,7 @@ th.visit-col {
   right: 0;
   top: calc(100% + 8px);
   z-index: 40;
-  min-width: 224px;
+  min-width: 268px;
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 12px);
@@ -3011,6 +3169,65 @@ th.visit-col {
 
 .review-meaning-cue {
   margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.review-listen-prompt {
+  margin-bottom: 22px;
+}
+
+.review-listen-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.review-listen-play-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 18px;
+  font-size: 15px;
+  font-weight: 700;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark, var(--accent));
+}
+
+.review-listen-play-btn:hover,
+.review-listen-play-btn.is-playing {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.review-listen-play-btn svg {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.review-listen-play-btn .icon-pause {
+  display: none;
+}
+
+.review-listen-play-btn.is-playing .icon-play {
+  display: none;
+}
+
+.review-listen-play-btn.is-playing .icon-pause {
+  display: block;
+}
+
+.review-listen-slow-btn.is-playing {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.review-listen-cue {
+  margin: 10px 0 0;
   font-size: 14px;
   color: var(--muted);
 }

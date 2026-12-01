@@ -33,6 +33,7 @@ from database import (
     ReviewStateRecord,
     SCHEMA_VERSION,
     VALID_REVIEW_MODES,
+    db_count_due_definition_mode_reviews,
     db_get_all_entries,
     db_get_entry_visit_stats,
     db_get_meaning_source_entries,
@@ -1173,6 +1174,10 @@ def count_due_reviews(
     so the UI due badge never over-reports cards that cannot be served."""
     clean_mode = mode if mode in VALID_REVIEW_MODES else "cloze"
     current_time = int(time.time()) if now is None else int(now)
+    if clean_mode in {"meaning", "listen"}:
+        return db_count_due_definition_mode_reviews(
+            user_id, clean_mode, now=current_time
+        )
     review_states = db_get_review_states_for_mode(user_id, clean_mode)
     if not review_states:
         return 0
@@ -1181,7 +1186,7 @@ def count_due_reviews(
     }
     if not due_ids:
         return 0
-    pool = get_quiz_pool(user_id) if clean_mode == "cloze" else _get_meaning_pool(user_id)
+    pool = get_quiz_pool(user_id)
     pool_ids = {c.entry_id for c in pool}
     return len(due_ids & pool_ids)
 
@@ -1315,11 +1320,15 @@ def pick_review_session(
                 letter_hint=(
                     build_letter_hint(matches[0] if matches else candidate.word)
                     if clean_mode == "cloze"
-                    else ""
+                    else (
+                        build_letter_hint(candidate.word)
+                        if clean_mode == "listen"
+                        else ""
+                    )
                 ),
                 meaning_hint=(
                     build_meaning_hint(raw_def, candidate.word, matches)
-                    if clean_mode == "cloze"
+                    if clean_mode in {"cloze", "listen"}
                     else ""
                 ),
                 mode=clean_mode,

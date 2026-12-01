@@ -1,11 +1,22 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from auth import require_api_user
+from ai_service import (
+    AINotConfiguredError,
+    AIUpstreamError,
+    AIValidationError,
+    MAX_AUDIO_BYTES,
+    draft_definition,
+    grade_pronunciation,
+    is_ai_configured,
+)
+from auth import SlidingWindowLimiter, require_api_user
+from i18n import get_request_lang, normalize_lang
 from database import (
     CaptureItemRecord,
     PageNoteRecord,
@@ -363,3 +374,162 @@ def quick_search_entries(
         for _, neg_id, word, context in parsed[:limit]
     ]
     return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------------
+# Gemini AI endpoints (Pronunciation Grading & Auto-Definitions)
+# ---------------------------------------------------------------------------
+
+_ai_rate_limiter = SlidingWindowLimiter(window_seconds=60, max_keys=1024)
+_AI_PER_USER_LIMIT = 20
+_AUDIO_READ_CHUNK_SIZE = 65_536
+
+
+def _enforce_ai_rate_limit(user_id: int) -> None:
+    key = f"ai:{user_id}"
+    if _ai_rate_limiter.is_limited(key, _AI_PER_USER_LIMIT):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many AI requests — please wait a moment and try again.",
+            headers={"Retry-After": "60"},
+        )
+    _ai_rate_limiter.record(key)
+
+
+def _resolve_ai_lang(request: Request, explicit_lang: str) -> str:
+    norm = normalize_lang(explicit_lang)
+    if norm:
+        return norm
+    return get_request_lang(request)
+
+
+class AiDefineRequest(BaseModel):
+    word: str = Field(..., min_length=1, max_length=120)
+    context: str = Field(default="", max_length=1000)
+    compact: bool = False
+    lang: str = ""
+
+
+@api_router.post("/pronunciation/grade", response_class=JSONResponse)
+async def grade_pronunciation_endpoint(
+    request: Request,
+    audio: UploadFile = File(...),
+    word: str = Form(...),
+    ipa: str = Form(""),
+    lang: str = Form(""),
+    current_user: UserRecord = Depends(require_api_user),
+):
+    if not is_ai_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="AI pronunciation grading is not configured on this server.",
+        )
+
+    clean_word = " ".join(word.split())
+    if not clean_word or len(clean_word) > 120:
+        raise HTTPException(status_code=400, detail="Word must be 1–120 characters.")
+
+    _enforce_ai_rate_limit(current_user.id)
+
+    chunks: list[bytes] = []
+    total_size = 0
+    try:
+        while True:
+            chunk = await audio.read(_AUDIO_READ_CHUNK_SIZE)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            if total_size > MAX_AUDIO_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Audio recording exceeds 1 MB limit.",
+                )
+            chunks.append(chunk)
+    finally:
+        await audio.close()
+
+    audio_bytes = b"".join(chunks)
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Audio recording is empty.")
+
+    clean_ipa = " ".join(ipa.split())[:120]
+    if not clean_ipa:
+        try:
+            clean_ipa = await run_in_threadpool(get_IPA, clean_word)
+        except Exception:
+            clean_ipa = ""
+
+    feedback_lang = _resolve_ai_lang(request, lang.strip())
+    mime_type = audio.content_type or "audio/webm"
+
+    try:
+        result = await run_in_threadpool(
+            grade_pronunciation,
+            audio_bytes=audio_bytes,
+            mime_type=mime_type,
+            word=clean_word,
+            ipa=clean_ipa,
+            feedback_lang=feedback_lang,
+        )
+    except AINotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AIValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AIUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return JSONResponse(
+        {
+            "verdict": result.verdict,
+            "score": result.score,
+            "heard": result.heard,
+            "stress_ok": result.stress_ok,
+            "tips": result.tips,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api_router.post("/ai/define", response_class=JSONResponse)
+async def ai_define_endpoint(
+    request: Request,
+    payload: AiDefineRequest,
+    current_user: UserRecord = Depends(require_api_user),
+):
+    if not is_ai_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="AI draft definitions are not configured on this server.",
+        )
+
+    clean_word = " ".join(payload.word.split())
+    if not clean_word:
+        raise HTTPException(status_code=400, detail="Word cannot be empty.")
+
+    _enforce_ai_rate_limit(current_user.id)
+    feedback_lang = _resolve_ai_lang(request, payload.lang.strip())
+
+    try:
+        result = await run_in_threadpool(
+            draft_definition,
+            word=clean_word,
+            context=payload.context,
+            feedback_lang=feedback_lang,
+            compact=payload.compact,
+        )
+    except AINotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AIValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AIUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return JSONResponse(
+        {
+            "part_of_speech": result.part_of_speech,
+            "definition_md": result.definition_md,
+            "example_sentence": result.example_sentence,
+            "nuance_note": result.nuance_note,
+        },
+        headers={"Cache-Control": "no-store"},
+    )

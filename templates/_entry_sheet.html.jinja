@@ -59,6 +59,9 @@
                 <span class="pron-playback" data-pron-playback hidden>
                     <button type="button" class="pron-pill pron-pill--compare" data-pron-compare title="{{ t('pron.compare_title') }}">{{ t('pron.compare') }}</button>
                     <button type="button" class="pron-pill" data-pron-mine title="{{ t('pron.mine_title') }}">{{ t('pron.mine') }}</button>
+                    {% if ai_enabled %}
+                    <button type="button" class="pron-pill pron-pill--grade" data-pron-grade title="{{ t('pron.grade_title') }}">{{ t('pron.grade') }}</button>
+                    {% endif %}
                     <button type="button" class="pron-clear-btn" data-pron-clear aria-label="{{ t('pron.clear') }}" title="{{ t('pron.clear') }}">&times;</button>
                 </span>
             </span>
@@ -69,6 +72,9 @@
                 <a class="inbox-dict-link" href="https://www.merriam-webster.com/dictionary/{{ word | urlencode }}" target="_blank" rel="noopener noreferrer">MW</a>
             </div>
         </div>
+        {% if ai_enabled %}
+        <div class="pron-feedback" id="entry-pron-feedback" data-pron-feedback role="status" hidden></div>
+        {% endif %}
 
         <form class="entry-inline-form form-page" id="inline-entry-form" method="post" action="/edit_entry/{{ entry_id }}" hidden>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -133,6 +139,9 @@
         {% if not definition_exists %}
         <div class="section-actions" id="add-def-actions">
             <button class="button button-ghost button-sm" id="toggle-def-edit" type="button">{{ t('entry.add_definition') }}</button>
+            {% if ai_enabled %}
+            <button class="button button-ghost button-sm" id="ai-draft-add-def-btn" type="button">{{ t('ai.draft_btn') }}</button>
+            {% endif %}
             <a class="button button-ghost button-sm" href="/add_definition?entry_id={{ entry_id }}">{{ t('entry.full_editor') }}</a>
         </div>
         {% else %}
@@ -147,6 +156,9 @@
             </div>
             <div class="form-actions">
                 <button type="submit" class="button button-primary">{{ t('form.save_changes') }}</button>
+                {% if ai_enabled %}
+                <button type="button" class="button button-ghost" id="ai-draft-def-btn">{{ t('ai.draft_btn') }}</button>
+                {% endif %}
                 <button type="button" class="button button-ghost" id="cancel-def-edit">{{ t('form.cancel') }}</button>
             </div>
         </form>

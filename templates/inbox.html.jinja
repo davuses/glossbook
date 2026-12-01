@@ -105,6 +105,9 @@
                     </div>
                     <div class="inbox-item-actions">
                         {% if not item.promoted_entry_id %}
+                        {% if ai_enabled %}
+                        <button type="button" class="button button-ghost button-sm inbox-ai-draft">{{ t('ai.draft_btn') }}</button>
+                        {% endif %}
                         <button type="button" class="button button-ghost button-sm inbox-lookup-toggle">{{ t('inbox.lookup') }}</button>
                         <button type="button" class="button button-ghost button-sm inbox-edit-toggle">{{ t('entry.edit') }}</button>
                         <button type="button" class="button button-ghost button-sm inbox-promote-one" data-item-id="{{ item.id }}">{{ t('inbox.add_one') }}</button>
@@ -470,6 +473,51 @@ document.addEventListener("DOMContentLoaded", function () {
         btn.addEventListener("click", () => {
             const form = btn.closest(".inbox-edit-form");
             if (form) form.hidden = true;
+        });
+    });
+
+    document.querySelectorAll(".inbox-ai-draft").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const li = btn.closest(".inbox-item");
+            if (!li || btn.disabled) return;
+            const itemId = li.dataset.itemId;
+            const form = li.querySelector(".inbox-edit-form");
+            const wordInput = form && form.querySelector('input[name="word"]');
+            const ctxInput = form && form.querySelector('textarea[name="context"]');
+            const defInput = form && form.querySelector('textarea[name="definition_text"]');
+            const word = ((wordInput && wordInput.value) || li.dataset.word || "").trim();
+            const context = ((ctxInput && ctxInput.value) || li.dataset.context || "").trim();
+            if (!word) return;
+
+            const origLabel = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = uiText("ai_drafting", null, "Drafting…");
+            showItemError(itemId, "");
+
+            requestAiDraft({ word: word, context: context, compact: true })
+                .then((data) => {
+                    if (form) form.hidden = false;
+                    let draftText = (data.definition_md || "").trim();
+                    if (data.nuance_note && data.nuance_note.trim()) {
+                        draftText = draftText ? draftText + "\n" + data.nuance_note.trim() : data.nuance_note.trim();
+                    }
+                    if (defInput && draftText) {
+                        defInput.value = draftText;
+                    }
+                    // Never overwrite existing user-captured context; only seed when empty.
+                    if (ctxInput && !ctxInput.value.trim() && data.example_sentence && data.example_sentence.trim()) {
+                        ctxInput.value = data.example_sentence.trim();
+                    }
+                    if (defInput) defInput.focus();
+                    showToast(uiText("ai_draft_ready", null, "AI draft ready — review and save"));
+                })
+                .catch((err) => {
+                    showItemError(itemId, (err && err.message) || uiText("ai_draft_failed", null, "Could not generate AI draft."));
+                })
+                .finally(() => {
+                    btn.disabled = false;
+                    btn.textContent = origLabel;
+                });
         });
     });
 

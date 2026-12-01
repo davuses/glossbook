@@ -26,6 +26,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.templating import _TemplateResponse
 
 from changelog import LATEST_CHANGELOG_ID, get_changelog
+from ai_service import is_ai_configured
 from auth import (
     SESSION_MAX_AGE,
     auth_template_context,
@@ -75,6 +76,7 @@ from database import (
     db_get_entry_by_text,
     db_get_entry_page_number,
     db_get_primary_definitions_by_entry_ids,
+    db_get_review_progress,
     db_get_review_states_by_entry,
     db_get_user_by_id,
     db_get_user_with_password_by_username,
@@ -197,13 +199,17 @@ def static_url(filename: str) -> str:
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 def nav_template_context(request: Request) -> dict[str, object]:
+    ai_enabled = is_ai_configured()
     user = get_current_user(request)
     if user is None:
-        return {"inbox_pending_count": 0}
+        return {"inbox_pending_count": 0, "ai_enabled": ai_enabled}
     try:
-        return {"inbox_pending_count": db_count_pending_capture_items(user.id)}
+        return {
+            "inbox_pending_count": db_count_pending_capture_items(user.id),
+            "ai_enabled": ai_enabled,
+        }
     except Exception:
-        return {"inbox_pending_count": 0}
+        return {"inbox_pending_count": 0, "ai_enabled": ai_enabled}
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -867,10 +873,16 @@ def root_page(
     question, next_exclude = _next_quiz_question(current_user.id, "")
     due_cloze_count = count_due_reviews(current_user.id, mode="cloze")
     due_meaning_count = count_due_reviews(current_user.id, mode="meaning")
-    due_review_count = due_cloze_count + due_meaning_count
-    due_review_url = (
-        "/review" if due_cloze_count > 0 or due_meaning_count == 0 else "/review?mode=meaning"
-    )
+    due_listen_count = count_due_reviews(current_user.id, mode="listen")
+    due_review_count = due_cloze_count + due_meaning_count + due_listen_count
+    if due_cloze_count > 0 or (due_meaning_count == 0 and due_listen_count == 0):
+        due_review_url = "/review"
+    elif due_meaning_count > 0:
+        due_review_url = "/review?mode=meaning"
+    else:
+        due_review_url = "/review?mode=listen"
+    tz_cookie = urllib.parse.unquote(request.cookies.get("glossbook_tz", ""))
+    review_progress = db_get_review_progress(current_user.id, tz_name=tz_cookie)
     context = {
         "entries_count": db_count_entries(current_user.id),
         "visited_last_7_days": db_count_entries_visited_since(
@@ -880,6 +892,7 @@ def root_page(
         "undefined_count": db_count_undefined_entries(current_user.id),
         "due_review_count": due_review_count,
         "due_review_url": due_review_url,
+        "review_progress": review_progress,
         "review_bookmark_entry_id": review_bookmark_entry_id,
         "bookmark_word": bookmark_word,
         "has_api_token": db_count_api_tokens(current_user.id) > 0,
@@ -948,7 +961,7 @@ def quiz_mark_seen(
 
 class ReviewGradeRequest(BaseModel):
     grade: Literal["again", "good"]
-    mode: Literal["cloze", "meaning"] = "cloze"
+    mode: Literal["cloze", "meaning", "listen"] = "cloze"
 
 
 @protected_router.post("/review/{entry_id}/grade", response_class=JSONResponse)
@@ -986,7 +999,7 @@ def review_page(
     exclude: str = Query(""),
     current_user: UserRecord = Depends(require_user),
 ):
-    clean_mode = "meaning" if mode == "meaning" else "cloze"
+    clean_mode = mode if mode in {"cloze", "meaning", "listen"} else "cloze"
     exclude_ids_ordered = [
         int(x) for x in exclude.split(",") if x.strip().isdigit()
     ]

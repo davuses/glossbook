@@ -615,8 +615,15 @@ function stopWordPronunciation() {
   }
 }
 
+function cleanAudioWord(word) {
+  const raw = (word || "").trim();
+  if (!raw) return "";
+  const primary = raw.split(/\s*\/\s*/)[0];
+  return (primary || raw).trim();
+}
+
 function buildPronunciationUrls(word) {
-  const clean = (word || "").trim();
+  const clean = cleanAudioWord(word);
   if (!clean) return [];
   const urls = [];
   if (!/\s/.test(clean)) {
@@ -632,12 +639,13 @@ function buildPronunciationUrls(word) {
   return urls;
 }
 
-function playWordPronunciation(word, button, { toggle = true, onEnded = null } = {}) {
-  const clean = (word || "").trim();
+function playWordPronunciation(word, button, { toggle = true, onEnded = null, rate = 1 } = {}) {
+  const clean = cleanAudioWord(word);
   if (!clean || !button) {
     if (typeof onEnded === "function") onEnded(false);
     return;
   }
+  const safeRate = typeof rate === "number" && rate >= 0.5 && rate <= 1.5 ? rate : 1;
   if (toggle && activeAudioButton === button) {
     stopWordPronunciation();
     return;
@@ -674,6 +682,7 @@ function playWordPronunciation(word, button, { toggle = true, onEnded = null } =
     try {
       const utter = new SpeechSynthesisUtterance(clean);
       utter.lang = "en-US";
+      utter.rate = safeRate;
       utter.onend = () => finishIfCurrent(true);
       utter.onerror = () => finishIfCurrent(false);
       window.speechSynthesis.speak(utter);
@@ -691,6 +700,8 @@ function playWordPronunciation(word, button, { toggle = true, onEnded = null } =
     const audio = new Audio();
     audio.referrerPolicy = "no-referrer";
     audio.preload = "auto";
+    audio.defaultPlaybackRate = safeRate;
+    audio.playbackRate = safeRate;
     audio.src = urls[index];
     activeAudio = audio;
 
@@ -708,7 +719,13 @@ function playWordPronunciation(word, button, { toggle = true, onEnded = null } =
     audio.onerror = onFailure;
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.catch === "function") {
-      playPromise.catch(onFailure);
+      playPromise.catch((err) => {
+        if (err && err.name === "NotAllowedError") {
+          finishIfCurrent(false);
+          return;
+        }
+        onFailure();
+      });
     }
   }
 
@@ -733,7 +750,37 @@ function pickRecorderMimeType() {
   return "";
 }
 
-function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } = {}) {
+function requestAiDraft({ word, context = "", compact = false } = {}) {
+  return fetch("/api/v1/ai/define", {
+    method: "POST",
+    headers: Object.assign(
+      { "Content-Type": "application/json", Accept: "application/json" },
+      csrfHeaders()
+    ),
+    body: JSON.stringify({
+      word: (word || "").trim(),
+      context: (context || "").trim(),
+      compact: Boolean(compact),
+    }),
+  })
+    .then(handleProtectedResponse)
+    .then((resp) =>
+      resp
+        .json()
+        .catch(() => ({}))
+        .then((data) => {
+          if (!resp.ok) {
+            throw new Error(
+              (data && data.detail) ||
+                uiText("ai_draft_failed", null, "Could not generate AI draft.")
+            );
+          }
+          return data;
+        })
+    );
+}
+
+function createPronunciationPractice(rootEl, { getWord, getIpa, getRefButton, feedbackEl, signal } = {}) {
   if (!rootEl) return null;
 
   const micBtn = rootEl.querySelector("[data-pron-mic]");
@@ -742,6 +789,7 @@ function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } =
   const playbackEl = rootEl.querySelector("[data-pron-playback]");
   const compareBtn = rootEl.querySelector("[data-pron-compare]");
   const mineBtn = rootEl.querySelector("[data-pron-mine]");
+  const gradeBtn = rootEl.querySelector("[data-pron-grade]");
   const clearBtn = rootEl.querySelector("[data-pron-clear]");
 
   if (!micBtn || !statusEl || !timerEl || !playbackEl || !compareBtn || !mineBtn || !clearBtn) {
@@ -764,8 +812,169 @@ function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } =
   let compareGapTimer = null;
   let currentRecording = null; // { blob, mimeType, url }
   let activePlayMode = null; // null | "mine" | "compare"
+  let gradeController = null;
+  let isGrading = false;
   const mineAudio = new Audio();
   mineAudio.preload = "auto";
+
+  function abortGradeRequest() {
+    if (gradeController) {
+      try {
+        gradeController.abort();
+      } catch (_) {}
+      gradeController = null;
+    }
+    isGrading = false;
+    if (gradeBtn) {
+      gradeBtn.disabled = false;
+      gradeBtn.classList.remove("is-loading");
+      gradeBtn.textContent = uiText("pron_grade", null, "Grade");
+    }
+  }
+
+  function clearGradeFeedback() {
+    abortGradeRequest();
+    if (feedbackEl) {
+      feedbackEl.textContent = "";
+      feedbackEl.hidden = true;
+    }
+  }
+
+  function renderGradeFeedback(data) {
+    if (!feedbackEl || !data) return;
+    feedbackEl.textContent = "";
+
+    const header = document.createElement("div");
+    header.className = "pron-feedback-header";
+
+    const verdict = data.verdict === "great" || data.verdict === "close" ? data.verdict : "retry";
+    const verdictBadge = document.createElement("span");
+    verdictBadge.className = "pron-verdict pron-verdict--" + verdict;
+    const verdictLabel =
+      verdict === "great"
+        ? uiText("pron_verdict_great", null, "Great")
+        : verdict === "close"
+          ? uiText("pron_verdict_close", null, "Close")
+          : uiText("pron_verdict_retry", null, "Try again");
+    verdictBadge.textContent = verdictLabel;
+    header.appendChild(verdictBadge);
+
+    if (typeof data.score === "number" && Number.isFinite(data.score)) {
+      const scoreEl = document.createElement("span");
+      scoreEl.className = "pron-feedback-score";
+      scoreEl.textContent = Math.round(data.score) + "/100";
+      header.appendChild(scoreEl);
+    }
+
+    if (data.heard && String(data.heard).trim()) {
+      const heardEl = document.createElement("span");
+      heardEl.className = "pron-feedback-heard";
+      heardEl.textContent = uiText(
+        "pron_heard",
+        { heard: String(data.heard).trim() },
+        "Heard: “" + String(data.heard).trim() + "”"
+      );
+      header.appendChild(heardEl);
+    }
+
+    if (data.stress_ok === false) {
+      const stressEl = document.createElement("span");
+      stressEl.className = "pron-feedback-stress";
+      stressEl.textContent = uiText("pron_stress_check", null, "Check stress");
+      header.appendChild(stressEl);
+    }
+
+    feedbackEl.appendChild(header);
+
+    const tips = Array.isArray(data.tips) ? data.tips.filter((t) => t && String(t).trim()) : [];
+    if (tips.length) {
+      const ul = document.createElement("ul");
+      ul.className = "pron-feedback-tips";
+      tips.forEach((tip) => {
+        const li = document.createElement("li");
+        li.textContent = String(tip).trim();
+        ul.appendChild(li);
+      });
+      feedbackEl.appendChild(ul);
+    }
+
+    feedbackEl.hidden = false;
+  }
+
+  function gradeRecording() {
+    if (!gradeBtn || isGrading || !currentRecording || !currentRecording.blob) return;
+    const word = typeof getWord === "function" ? (getWord() || "").trim() : "";
+    if (!word) return;
+
+    abortGradeRequest();
+    const myGen = generation;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    gradeController = controller;
+    isGrading = true;
+    gradeBtn.disabled = true;
+    gradeBtn.classList.add("is-loading");
+    gradeBtn.textContent = uiText("pron_grading", null, "Grading…");
+
+    const mime = (currentRecording.mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+    const ext = mime.includes("mp4") || mime.includes("m4a")
+      ? "m4a"
+      : mime.includes("ogg")
+        ? "ogg"
+        : mime.includes("wav")
+          ? "wav"
+          : "webm";
+    const fd = new FormData();
+    fd.append("audio", currentRecording.blob, "recording." + ext);
+    fd.append("word", word);
+    const ipa = typeof getIpa === "function" ? (getIpa() || "").trim() : "";
+    if (ipa) fd.append("ipa", ipa);
+
+    fetch("/api/v1/pronunciation/grade", {
+      method: "POST",
+      headers: Object.assign({ Accept: "application/json" }, csrfHeaders()),
+      body: fd,
+      signal: controller ? controller.signal : undefined,
+    })
+      .then(handleProtectedResponse)
+      .then((resp) =>
+        resp
+          .json()
+          .catch(() => ({}))
+          .then((data) => {
+            if (!resp.ok) {
+              throw new Error(
+                (data && data.detail) ||
+                  uiText("pron_grade_failed", null, "Could not grade pronunciation.")
+              );
+            }
+            return data;
+          })
+      )
+      .then((data) => {
+        if (myGen !== generation || (signal && signal.aborted)) return;
+        renderGradeFeedback(data);
+      })
+      .catch((err) => {
+        if (err && err.name === "AbortError") return;
+        if (myGen !== generation || (signal && signal.aborted)) return;
+        showToast(
+          (err && err.message) ||
+            uiText("pron_grade_failed", null, "Could not grade pronunciation."),
+          { type: "error" }
+        );
+      })
+      .finally(() => {
+        if (gradeController === controller) {
+          gradeController = null;
+          isGrading = false;
+          if (gradeBtn) {
+            gradeBtn.disabled = false;
+            gradeBtn.classList.remove("is-loading");
+            gradeBtn.textContent = uiText("pron_grade", null, "Grade");
+          }
+        }
+      });
+  }
 
   function stopStreamTracks(stream) {
     if (!stream) return;
@@ -954,6 +1163,7 @@ function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } =
       }
 
       revokeRecording();
+      clearGradeFeedback();
       const url = URL.createObjectURL(blob);
       currentRecording = { blob, mimeType: recordedMime, url };
       mineAudio.src = url;
@@ -1108,6 +1318,7 @@ function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } =
     }
     stopActiveRecording({ discard: true });
     clearPlaybackVisuals();
+    clearGradeFeedback();
     revokeRecording();
     state = "idle";
     syncUi();
@@ -1120,6 +1331,9 @@ function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } =
   micBtn.addEventListener("click", toggleRecord, listenerOpts);
   compareBtn.addEventListener("click", playCompare, listenerOpts);
   mineBtn.addEventListener("click", () => playMine({ asCompare: false }), listenerOpts);
+  if (gradeBtn) {
+    gradeBtn.addEventListener("click", gradeRecording, listenerOpts);
+  }
   clearBtn.addEventListener("click", clear, listenerOpts);
 
   document.addEventListener(
@@ -1151,6 +1365,7 @@ function createPronunciationPractice(rootEl, { getWord, getRefButton, signal } =
     toggleRecord,
     playCompare,
     playMine,
+    grade: gradeRecording,
     clear,
     reset,
     getRecording: () => currentRecording,
@@ -1197,7 +1412,12 @@ function initEntrySheet(article, { mode = "standalone", onUpdated, onDeleted, on
   const pronPractice = pronEl
     ? createPronunciationPractice(pronEl, {
         getWord: () => (audioBtn ? audioBtn.dataset.word : article.dataset.word) || "",
+        getIpa: () => {
+          const ipaEl = article.querySelector(".ipa-text");
+          return ipaEl ? ipaEl.textContent.replace(/^\/|\/$/g, "").trim() : "";
+        },
         getRefButton: () => audioBtn,
+        feedbackEl: article.querySelector("[data-pron-feedback]"),
         signal,
       })
     : null;
@@ -1359,6 +1579,56 @@ function initEntrySheet(article, { mode = "standalone", onUpdated, onDeleted, on
   const inlineDefForm = article.querySelector("#inline-def-form");
   const cancelDefBtn = article.querySelector("#cancel-def-edit");
   const defDiv = article.querySelector("#definition-div");
+  const aiDraftDefBtn = article.querySelector("#ai-draft-def-btn");
+  const aiDraftAddDefBtn = article.querySelector("#ai-draft-add-def-btn");
+
+  function runEntryAiDraft(triggerBtn) {
+    const ta = article.querySelector("#inline-def-textarea");
+    const word = (article.dataset.word || (audioBtn && audioBtn.dataset.word) || "").trim();
+    if (!word || !ta || !triggerBtn || triggerBtn.disabled) return;
+    const ctxEl = article.querySelector(".entry-context");
+    const context = ctxEl ? ctxEl.textContent.trim() : "";
+    const origLabel = triggerBtn.textContent;
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = uiText("ai_drafting", null, "Drafting…");
+    requestAiDraft({ word, context, compact: false })
+      .then((data) => {
+        if (signal && signal.aborted) return;
+        let draftDef = (data.definition_md || "").trim();
+        if (data.nuance_note && data.nuance_note.trim()) {
+          draftDef = draftDef
+            ? draftDef + "\n\n*" + data.nuance_note.trim() + "*"
+            : data.nuance_note.trim();
+        }
+        if (draftDef) {
+          ta.value = draftDef;
+          ta.focus();
+        }
+        showToast(uiText("ai_draft_ready", null, "AI draft ready — review and save"));
+      })
+      .catch((err) => {
+        if (signal && signal.aborted) return;
+        showToast(
+          (err && err.message) || uiText("ai_draft_failed", null, "Could not generate AI draft."),
+          { type: "error" }
+        );
+      })
+      .finally(() => {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origLabel;
+      });
+  }
+
+  if (aiDraftDefBtn && inlineDefForm) {
+    aiDraftDefBtn.addEventListener("click", () => runEntryAiDraft(aiDraftDefBtn), listenerOpts);
+  }
+  if (aiDraftAddDefBtn && inlineDefForm) {
+    aiDraftAddDefBtn.addEventListener("click", () => {
+      inlineDefForm.hidden = false;
+      if (defDiv) defDiv.hidden = true;
+      runEntryAiDraft(aiDraftAddDefBtn);
+    }, listenerOpts);
+  }
   if (toggleDefBtn && inlineDefForm) {
     toggleDefBtn.addEventListener("click", () => {
       const opening = inlineDefForm.hidden;

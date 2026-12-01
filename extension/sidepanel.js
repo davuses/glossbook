@@ -40,10 +40,25 @@ const STRINGS = {
     timestamp_label: "Timestamp {ts}",
     clear_ts: "Clear timestamp",
     jot_word: "Jot word",
+    jot_short: "Jot",
+    jot_and_add: "Jot & Add",
     lookup: "Lookup",
     captured_words: "Captured words",
     tab_words: "Words",
     tab_notes: "Notes",
+    tab_search: "Search",
+    search_placeholder: "Search your Glossbook…",
+    search_empty: "No matching words in your Glossbook.",
+    search_loading: "Searching…",
+    search_failed: "Search failed: {err}",
+    ai_draft: "AI Draft",
+    ai_drafting: "Drafting…",
+    ai_draft_ready: "AI draft ready — review & save",
+    ai_draft_failed: "AI draft failed: {err}",
+    due_one: "{n} due",
+    due_many: "{n} due",
+    streak_days: "{n}d streak",
+    inbox_count: "Inbox ({n})",
     select_all: "Select all",
     select_none: "Select none",
     add_selected: "Add selected",
@@ -190,6 +205,21 @@ const STRINGS = {
     promote_done: "已完成",
     promote_failed: "入库失败：{err}",
     failed: "失败",
+    jot_short: "记录",
+    jot_and_add: "记录并入库",
+    tab_search: "查词库",
+    search_placeholder: "搜索你的词库…",
+    search_empty: "词库中没有匹配的词条。",
+    search_loading: "正在搜索…",
+    search_failed: "搜索失败：{err}",
+    ai_draft: "AI 释义",
+    ai_drafting: "生成中…",
+    ai_draft_ready: "AI 草稿已生成，请核对后保存",
+    ai_draft_failed: "AI 生成失败：{err}",
+    due_one: "{n} 个待复习",
+    due_many: "{n} 个待复习",
+    streak_days: "连续 {n} 天",
+    inbox_count: "收集箱 ({n})",
   },
 };
 
@@ -204,6 +234,15 @@ const state = {
   workspaceShouldShow: false,
   noticeVisible: false,
   latestServerExtVersion: "",
+  aiEnabled: false,
+  isHttpTab: false,
+  summary: {
+    dueCount: 0,
+    dueReviewUrl: "/review",
+    streakDays: 0,
+    pendingInboxCount: 0,
+  },
+  lastSummaryAt: 0,
   jotLookupWord: "",
   noticeKind: null,
   tabId: null,
@@ -219,6 +258,10 @@ const state = {
   pendingSavePayload: null,
   loadAbortController: null,
   loadGeneration: 0,
+  searchTimer: null,
+  searchAbortController: null,
+  searchLoadedOnce: false,
+  searchQuery: "",
 };
 
 const els = {
@@ -228,6 +271,10 @@ const els = {
   closeSettingsBtn: document.getElementById("close-settings-btn"),
   extVersionBadge: document.getElementById("ext-version-badge"),
   pageBanner: document.getElementById("page-banner"),
+  reviewBar: document.getElementById("review-bar"),
+  reviewBarLink: document.getElementById("review-bar-link"),
+  reviewBarDueText: document.getElementById("review-bar-due-text"),
+  reviewBarStreak: document.getElementById("review-bar-streak"),
   updateBanner: document.getElementById("update-banner"),
   updateBannerText: document.getElementById("update-banner-text"),
   updateBannerLink: document.getElementById("update-banner-link"),
@@ -241,14 +288,15 @@ const els = {
   saveSettingsBtn: document.getElementById("save-settings-btn"),
   settingsStatus: document.getElementById("settings-status"),
   pageTitle: document.getElementById("page-title"),
-  pageUrl: document.getElementById("page-url"),
   globalNotice: document.getElementById("global-notice"),
   workspace: document.getElementById("workspace"),
+  composerSection: document.getElementById("composer-section"),
   grabPageBtn: document.getElementById("grab-page-btn"),
   jotForm: document.getElementById("jot-form"),
   jotWord: document.getElementById("jot-word"),
   jotContext: document.getElementById("jot-context"),
   jotSubmitBtn: document.getElementById("jot-submit-btn"),
+  jotAddBtn: document.getElementById("jot-add-btn"),
   jotLookupBtn: document.getElementById("jot-lookup-btn"),
   jotLookupBox: document.getElementById("jot-lookup-box"),
   jotTsRow: document.getElementById("jot-ts-row"),
@@ -266,8 +314,18 @@ const els = {
   notesStatus: document.getElementById("notes-status"),
   tabBtnWords: document.getElementById("tab-btn-words"),
   tabBtnNotes: document.getElementById("tab-btn-notes"),
+  tabBtnSearch: document.getElementById("tab-btn-search"),
   tabPanelWords: document.getElementById("tab-panel-words"),
   tabPanelNotes: document.getElementById("tab-panel-notes"),
+  tabPanelSearch: document.getElementById("tab-panel-search"),
+  wordsNonHttpEmpty: document.getElementById("words-non-http-empty"),
+  wordsPageContent: document.getElementById("words-page-content"),
+  notesNonHttpEmpty: document.getElementById("notes-non-http-empty"),
+  notesPageContent: document.getElementById("notes-page-content"),
+  dictSearchInput: document.getElementById("dict-search-input"),
+  dictSearchStatus: document.getElementById("dict-search-status"),
+  dictSearchEmpty: document.getElementById("dict-search-empty"),
+  dictSearchList: document.getElementById("dict-search-list"),
   notesTabDot: document.getElementById("notes-tab-dot"),
 };
 
@@ -358,6 +416,108 @@ function syncUpdateBanner() {
   }
 }
 
+function getLocalTimeZone() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz && tz.length <= 64 ? tz : "";
+  } catch {
+    return "";
+  }
+}
+
+function syncComposerVisibility() {
+  if (!els.composerSection) return;
+  els.composerSection.hidden = state.activeTab === "search" || !state.isHttpTab;
+}
+
+function syncReviewBar() {
+  const configured = hasConfig();
+  const { dueCount, dueReviewUrl, streakDays, pendingInboxCount } = state.summary;
+  if (els.openInboxLink && configured) {
+    els.openInboxLink.textContent =
+      pendingInboxCount > 0
+        ? t("inbox_count", { n: pendingInboxCount })
+        : t("inbox");
+  }
+  if (!els.reviewBar) return;
+  const shouldShow =
+    configured && !state.settingsOpen && (dueCount > 0 || streakDays > 0);
+  els.reviewBar.hidden = !shouldShow;
+  if (els.reviewBarLink && els.reviewBarDueText) {
+    if (configured && dueCount > 0) {
+      els.reviewBarDueText.textContent = t(
+        dueCount === 1 ? "due_one" : "due_many",
+        { n: dueCount }
+      );
+      els.reviewBarLink.href = state.serverUrl + (dueReviewUrl || "/review");
+      els.reviewBarLink.hidden = false;
+    } else {
+      els.reviewBarLink.hidden = true;
+    }
+  }
+  if (els.reviewBarStreak) {
+    if (configured && streakDays > 0) {
+      els.reviewBarStreak.textContent = t("streak_days", { n: streakDays });
+      els.reviewBarStreak.hidden = false;
+    } else {
+      els.reviewBarStreak.hidden = true;
+    }
+  }
+}
+
+function applySummaryPayload(data) {
+  if (!data || typeof data !== "object") return;
+  const prevAi = state.aiEnabled;
+  if (typeof data.due_count === "number") {
+    state.summary.dueCount = data.due_count;
+  }
+  if (typeof data.due_review_url === "string" && data.due_review_url) {
+    state.summary.dueReviewUrl = data.due_review_url;
+  }
+  if (typeof data.streak_days === "number") {
+    state.summary.streakDays = data.streak_days;
+  }
+  if (typeof data.pending_inbox_count === "number") {
+    state.summary.pendingInboxCount = data.pending_inbox_count;
+  }
+  if (typeof data.ai_enabled === "boolean") {
+    state.aiEnabled = data.ai_enabled;
+  }
+  if (data.latest_extension_version) {
+    state.latestServerExtVersion = String(data.latest_extension_version);
+    syncUpdateBanner();
+  }
+  state.lastSummaryAt = Date.now();
+  syncReviewBar();
+  if (prevAi !== state.aiEnabled && state.items.length > 0) {
+    renderItems();
+  }
+  try {
+    chrome.runtime.sendMessage(
+      { type: "syncBadge", dueCount: state.summary.dueCount },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+  } catch {
+    // Ignore when service worker is unavailable
+  }
+}
+
+async function fetchSummary({ force = false } = {}) {
+  if (!hasConfig()) return null;
+  if (!force && Date.now() - state.lastSummaryAt < 30_000) return null;
+  try {
+    const tz = getLocalTimeZone();
+    const qs = tz ? "?tz=" + encodeURIComponent(tz) : "";
+    const data = await apiRequest("/api/v1/summary" + qs);
+    applySummaryPayload(data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 function syncViewVisibility() {
   els.settingsPanel.hidden = !state.settingsOpen;
   els.toggleSettingsBtn.classList.toggle("is-active", state.settingsOpen);
@@ -367,6 +527,8 @@ function syncViewVisibility() {
   }
   els.workspace.hidden = state.settingsOpen || !state.workspaceShouldShow;
   els.globalNotice.hidden = state.settingsOpen || !state.noticeVisible;
+  syncComposerVisibility();
+  syncReviewBar();
 }
 
 function setSettingsOpen(open) {
@@ -375,12 +537,24 @@ function setSettingsOpen(open) {
 }
 
 function setActiveTab(tabName) {
-  const next = tabName === "notes" ? "notes" : "words";
+  const next =
+    tabName === "notes" || tabName === "search" ? tabName : "words";
   state.activeTab = next;
   if (els.tabBtnWords) els.tabBtnWords.setAttribute("aria-selected", String(next === "words"));
   if (els.tabBtnNotes) els.tabBtnNotes.setAttribute("aria-selected", String(next === "notes"));
+  if (els.tabBtnSearch) els.tabBtnSearch.setAttribute("aria-selected", String(next === "search"));
   if (els.tabPanelWords) els.tabPanelWords.hidden = next !== "words";
   if (els.tabPanelNotes) els.tabPanelNotes.hidden = next !== "notes";
+  if (els.tabPanelSearch) els.tabPanelSearch.hidden = next !== "search";
+  syncComposerVisibility();
+  if (next === "search" && hasConfig()) {
+    if (!state.searchLoadedOnce) {
+      runDictSearch(els.dictSearchInput ? els.dictSearchInput.value : "");
+    }
+    if (els.dictSearchInput) {
+      requestAnimationFrame(() => els.dictSearchInput.focus());
+    }
+  }
 }
 
 function syncNotesDot() {
@@ -456,6 +630,7 @@ function applyLanguage() {
   }
   setPendingTimestamp(state.pendingTimestamp);
   syncUpdateBanner();
+  syncReviewBar();
   renderItems();
   if (els.workspace.hidden && state.noticeKind === "not_http") {
     showNotice(t("notice_open_page"), false, "not_http");
@@ -554,8 +729,15 @@ function stopPronunciation() {
   }
 }
 
+function cleanAudioWord(word) {
+  const raw = (word || "").trim();
+  if (!raw) return "";
+  const primary = raw.split(/\s*\/\s*/)[0];
+  return (primary || raw).trim();
+}
+
 function buildPronunciationUrls(word) {
-  const clean = (word || "").trim();
+  const clean = cleanAudioWord(word);
   if (!clean) return [];
   const urls = [];
   if (!/\s/.test(clean)) {
@@ -572,7 +754,7 @@ function buildPronunciationUrls(word) {
 }
 
 function playPronunciation(word, button) {
-  const clean = (word || "").trim();
+  const clean = cleanAudioWord(word);
   if (!clean || !button) return;
   if (activeAudioButton === button) {
     stopPronunciation();
@@ -641,7 +823,13 @@ function playPronunciation(word, button) {
     audio.onerror = onFailure;
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.catch === "function") {
-      playPromise.catch(onFailure);
+      playPromise.catch((err) => {
+        if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) {
+          finishIfCurrent();
+          return;
+        }
+        onFailure();
+      });
     }
   }
 
@@ -734,16 +922,23 @@ function createAudioButton(word) {
 const statusTimers = new WeakMap();
 
 function setStatus(el, text, isError = false, { autoClearMs = 0, settleText = "" } = {}) {
+  if (!el) return;
   if (statusTimers.has(el)) {
     clearTimeout(statusTimers.get(el));
     statusTimers.delete(el);
   }
   el.textContent = text;
   el.classList.toggle("is-error", isError);
+  if (el.classList.contains("sp-composer-status") || el.classList.contains("sp-search-status")) {
+    el.hidden = !text;
+  }
   if (autoClearMs > 0 && text && !isError) {
     const timer = setTimeout(() => {
       if (el.textContent === text) {
         el.textContent = settleText;
+        if (el.classList.contains("sp-composer-status") || el.classList.contains("sp-search-status")) {
+          el.hidden = !settleText;
+        }
       }
       statusTimers.delete(el);
     }, autoClearMs);
@@ -869,13 +1064,10 @@ async function saveSettings() {
   syncServerLinks();
   setStatus(els.settingsStatus, t("testing"));
   try {
-    const data = await apiRequest(
-      "/api/v1/page-note?url=" + encodeURIComponent("https://example.com/")
-    );
-    if (data && data.latest_extension_version) {
-      state.latestServerExtVersion = String(data.latest_extension_version);
-      syncUpdateBanner();
-    }
+    const tz = getLocalTimeZone();
+    const qs = tz ? "?tz=" + encodeURIComponent(tz) : "";
+    const data = await apiRequest("/api/v1/summary" + qs);
+    applySummaryPayload(data);
     setStatus(els.settingsStatus, t("connected"), false, { autoClearMs: 2500 });
     setSettingsOpen(false);
     await refreshActiveTab();
@@ -975,6 +1167,7 @@ function renderItems() {
   items.forEach((item) => {
     const li = document.createElement("li");
     li.className = "sp-item" + (item.promoted_entry_id ? " is-promoted" : "");
+    li.dataset.itemId = String(item.id);
 
     const top = document.createElement("div");
     top.className = "sp-item-top";
@@ -1078,6 +1271,18 @@ function renderItems() {
     actions.appendChild(lookupBtn);
 
     if (!item.promoted_entry_id) {
+      if (state.aiEnabled) {
+        const aiBtn = document.createElement("button");
+        aiBtn.type = "button";
+        aiBtn.className = "sp-link-btn";
+        aiBtn.textContent = t("ai_draft");
+        actions.appendChild(aiBtn);
+
+        aiBtn.addEventListener("click", () => {
+          runItemAiDraft(item.id, aiBtn);
+        });
+      }
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "sp-link-btn";
@@ -1152,11 +1357,16 @@ function renderItems() {
   }
 }
 
-function toggleEditBox(li, item) {
+function openEditBox(li, item) {
   const existing = li.querySelector(".sp-edit-box");
   if (existing) {
-    existing.remove();
-    return;
+    return {
+      box: existing,
+      wordInput: existing.querySelector('[data-edit-field="word"]'),
+      ctxInput: existing.querySelector('[data-edit-field="context"]'),
+      defInput: existing.querySelector('[data-edit-field="definition"]'),
+      status: existing.querySelector(".sp-status"),
+    };
   }
   const box = document.createElement("div");
   box.className = "sp-edit-box";
@@ -1168,6 +1378,7 @@ function toggleEditBox(li, item) {
   const wordInput = document.createElement("input");
   wordInput.type = "text";
   wordInput.className = "sp-input";
+  wordInput.dataset.editField = "word";
   wordInput.value = item.word;
   wordInput.placeholder = t("edit_word_placeholder");
 
@@ -1175,9 +1386,10 @@ function toggleEditBox(li, item) {
   ctxLabel.className = "sp-label";
   ctxLabel.textContent = t("edit_ctx_label");
 
-  const ctxInput = document.createElement("input");
-  ctxInput.type = "text";
-  ctxInput.className = "sp-input";
+  const ctxInput = document.createElement("textarea");
+  ctxInput.className = "sp-textarea";
+  ctxInput.rows = 2;
+  ctxInput.dataset.editField = "context";
   ctxInput.value = item.context || "";
   ctxInput.placeholder = t("edit_ctx_placeholder");
 
@@ -1188,6 +1400,7 @@ function toggleEditBox(li, item) {
   const defInput = document.createElement("textarea");
   defInput.className = "sp-textarea";
   defInput.rows = 3;
+  defInput.dataset.editField = "definition";
   defInput.value = item.definition_text || "";
   defInput.placeholder = t("edit_def_placeholder");
 
@@ -1241,6 +1454,95 @@ function toggleEditBox(li, item) {
   box.appendChild(defInput);
   box.appendChild(row);
   li.appendChild(box);
+  return { box, wordInput, ctxInput, defInput, status };
+}
+
+function toggleEditBox(li, item) {
+  const existing = li.querySelector(".sp-edit-box");
+  if (existing) {
+    existing.remove();
+    return;
+  }
+  openEditBox(li, item);
+}
+
+async function runItemAiDraft(itemId, triggerBtn) {
+  if (!state.aiEnabled || !triggerBtn || triggerBtn.disabled) return;
+  const currentItem = state.items.find((it) => it.id === itemId);
+  if (!currentItem) return;
+  const initialLi = els.itemsList.querySelector(`li[data-item-id="${itemId}"]`);
+  const existingEdit = initialLi ? initialLi.querySelector(".sp-edit-box") : null;
+  const wordVal = (
+    (existingEdit && existingEdit.querySelector('[data-edit-field="word"]')?.value) ||
+    currentItem.word ||
+    ""
+  ).trim();
+  const ctxVal = (
+    (existingEdit && existingEdit.querySelector('[data-edit-field="context"]')?.value) ||
+    currentItem.context ||
+    ""
+  ).trim();
+  if (!wordVal) return;
+
+  const gen = state.loadGeneration;
+  const origText = triggerBtn.textContent;
+  triggerBtn.disabled = true;
+  triggerBtn.textContent = t("ai_drafting");
+  try {
+    const data = await apiRequest("/api/v1/ai/define", {
+      method: "POST",
+      body: JSON.stringify({
+        word: wordVal,
+        context: ctxVal,
+        compact: true,
+        lang: state.lang,
+      }),
+    });
+    if (gen !== state.loadGeneration) return;
+    const liveItem = state.items.find((it) => it.id === itemId);
+    const liveLi = els.itemsList.querySelector(`li[data-item-id="${itemId}"]`);
+    if (!liveItem || !liveLi) return;
+
+    const { box, ctxInput, defInput, status } = openEditBox(liveLi, liveItem);
+    let draftDef = (data && data.definition_md ? data.definition_md : "").trim();
+    if (data && data.nuance_note && data.nuance_note.trim()) {
+      draftDef = draftDef
+        ? draftDef + "\n" + data.nuance_note.trim()
+        : data.nuance_note.trim();
+    }
+    if (defInput && draftDef) {
+      defInput.value = draftDef;
+    }
+    if (
+      ctxInput &&
+      !ctxInput.value.trim() &&
+      data &&
+      data.example_sentence &&
+      data.example_sentence.trim()
+    ) {
+      ctxInput.value = data.example_sentence.trim();
+    }
+    if (status) {
+      setStatus(status, t("ai_draft_ready"), false, { autoClearMs: 3500 });
+    }
+    if (defInput) defInput.focus();
+    if (box && typeof box.scrollIntoView === "function") {
+      box.scrollIntoView({ block: "nearest" });
+    }
+  } catch (err) {
+    if (gen === state.loadGeneration) {
+      setStatus(
+        els.promoteStatus,
+        t("ai_draft_failed", { err: err.message }),
+        true
+      );
+    }
+  } finally {
+    if (triggerBtn.isConnected) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+  }
 }
 
 async function renderLookupIntoBox(
@@ -1446,8 +1748,101 @@ function samePageUrl(urlA, urlB) {
   }
 }
 
+function syncNonHttpPanels() {
+  const isHttp = state.isHttpTab;
+  if (els.wordsNonHttpEmpty) els.wordsNonHttpEmpty.hidden = isHttp;
+  if (els.wordsPageContent) els.wordsPageContent.hidden = !isHttp;
+  if (els.notesNonHttpEmpty) els.notesNonHttpEmpty.hidden = isHttp;
+  if (els.notesPageContent) els.notesPageContent.hidden = !isHttp;
+}
+
+function renderDictSearchResults(items) {
+  if (!els.dictSearchList) return;
+  if (activeAudioButton && els.dictSearchList.contains(activeAudioButton)) {
+    stopPronunciation();
+  }
+  els.dictSearchList.replaceChildren();
+  const list = Array.isArray(items) ? items : [];
+  if (els.dictSearchEmpty) {
+    els.dictSearchEmpty.hidden = list.length > 0;
+  }
+  list.forEach((entry) => {
+    const li = document.createElement("li");
+    li.className = "sp-search-item";
+
+    const head = document.createElement("div");
+    head.className = "sp-search-head";
+
+    const link = document.createElement("a");
+    link.className = "sp-search-word";
+    link.href = state.serverUrl + "/entry/" + encodeURIComponent(entry.id);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = entry.word || "";
+    head.appendChild(link);
+
+    if (entry.ipa) {
+      const ipaSpan = document.createElement("span");
+      ipaSpan.className = "sp-search-ipa";
+      ipaSpan.textContent = "/" + entry.ipa + "/";
+      head.appendChild(ipaSpan);
+    }
+
+    if (entry.word) {
+      head.appendChild(createAudioButton(entry.word));
+    }
+
+    li.appendChild(head);
+
+    if (entry.context) {
+      const ctx = document.createElement("p");
+      ctx.className = "sp-search-context";
+      ctx.textContent = entry.context;
+      li.appendChild(ctx);
+    }
+
+    if (entry.definition_preview) {
+      const def = document.createElement("p");
+      def.className = "sp-search-def";
+      def.textContent = entry.definition_preview;
+      li.appendChild(def);
+    }
+
+    els.dictSearchList.appendChild(li);
+  });
+}
+
+async function runDictSearch(query) {
+  if (!hasConfig() || !els.dictSearchList) return;
+  if (state.searchAbortController) {
+    state.searchAbortController.abort();
+  }
+  const controller = new AbortController();
+  state.searchAbortController = controller;
+  const cleanQ = (query || "").trim();
+  state.searchQuery = cleanQ;
+  state.searchLoadedOnce = true;
+
+  setStatus(els.dictSearchStatus, t("search_loading"));
+  try {
+    const url =
+      "/api/v1/quick-search?q=" +
+      encodeURIComponent(cleanQ) +
+      "&limit=15&include_preview=true";
+    const data = await apiRequest(url, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    setStatus(els.dictSearchStatus, "");
+    renderDictSearchResults(data && data.items ? data.items : []);
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    setStatus(els.dictSearchStatus, t("search_failed", { err: err.message }), true);
+  }
+}
+
 async function loadPageForTab(tab) {
-  stopPronunciation();
+  if (activeAudioButton && (!els.dictSearchList || !els.dictSearchList.contains(activeAudioButton))) {
+    stopPronunciation();
+  }
   await flushPendingNotesSave();
 
   const gen = ++state.loadGeneration;
@@ -1473,23 +1868,37 @@ async function loadPageForTab(tab) {
   setStatus(els.notesStatus, t("auto_saved"));
 
   els.pageTitle.textContent = state.title || t("untitled_tab");
-  els.pageUrl.textContent = state.rawUrl;
-
-  if (!isHttpUrl(state.rawUrl)) {
-    state.workspaceShouldShow = false;
-    showNotice(t("notice_open_page"), false, "not_http");
-    return;
-  }
+  els.pageTitle.title = state.rawUrl || state.title || "";
 
   if (!hasConfig()) {
+    state.isHttpTab = false;
     state.workspaceShouldShow = false;
+    syncNonHttpPanels();
     setSettingsOpen(true);
     showNotice(t("notice_configure"), false, "no_config");
     return;
   }
 
+  if (!isHttpUrl(state.rawUrl)) {
+    state.isHttpTab = false;
+    state.workspaceShouldShow = true;
+    hideNotice();
+    syncNonHttpPanels();
+    renderItems();
+    els.notesTextarea.value = "";
+    syncNotesDot();
+    if (state.activeTab !== "search") {
+      setActiveTab("search");
+    } else {
+      syncViewVisibility();
+    }
+    return;
+  }
+
+  state.isHttpTab = true;
   state.workspaceShouldShow = true;
   hideNotice();
+  syncNonHttpPanels();
   syncViewVisibility();
   els.grabPageBtn.textContent = isYouTubeUrl(state.rawUrl)
     ? t("grab_yt")
@@ -1511,8 +1920,11 @@ async function loadPageForTab(tab) {
       state.latestServerExtVersion = String(data.latest_extension_version);
       syncUpdateBanner();
     }
+    if (data && typeof data.ai_enabled === "boolean") {
+      state.aiEnabled = data.ai_enabled;
+    }
     state.canonicalUrl = data.url || state.rawUrl;
-    els.pageUrl.textContent = state.canonicalUrl;
+    els.pageTitle.title = state.canonicalUrl;
     state.items = data.items || [];
     els.notesTextarea.value = data.notes_md || "";
     syncNotesDot();
@@ -1652,7 +2064,12 @@ els.toggleSelectAllBtn.addEventListener("click", () => {
   } else {
     unpromotedIds.forEach((id) => state.selectedIds.add(id));
   }
-  renderItems();
+  els.itemsList.querySelectorAll("li[data-item-id]").forEach((li) => {
+    const id = Number(li.dataset.itemId);
+    const cb = li.querySelector('input[type="checkbox"]');
+    if (cb) cb.checked = state.selectedIds.has(id);
+  });
+  updatePromoteButton();
 });
 
 els.grabPageBtn.addEventListener("click", () => {
@@ -1676,66 +2093,17 @@ els.grabPageBtn.addEventListener("click", () => {
   );
 });
 
-els.jotForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (!hasConfig() || !isHttpUrl(state.rawUrl) || els.jotSubmitBtn.disabled) return;
-  const word = els.jotWord.value.trim();
-  if (!word) return;
-
+async function promoteItemIds(itemIds, { statusEl = els.promoteStatus, clearSelection = true } = {}) {
+  if (!itemIds || !itemIds.length) return false;
   const gen = state.loadGeneration;
-  const targetUrl = state.canonicalUrl || state.rawUrl;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const freshTitle = (tab && tab.title) || state.title;
-  if (gen === state.loadGeneration) state.title = freshTitle;
-
-  els.jotSubmitBtn.disabled = true;
-  setStatus(els.jotStatus, t("saving"));
-  try {
-    const resp = await apiRequest("/api/v1/page-note/items", {
-      method: "POST",
-      body: JSON.stringify({
-        url: targetUrl,
-        title: freshTitle,
-        word,
-        context: els.jotContext.value.trim(),
-        timestamp_seconds: state.pendingTimestamp,
-      }),
-    });
-    if (gen !== state.loadGeneration) return;
-    if (resp.item) {
-      state.items.push(resp.item);
-      state.selectedIds.add(resp.item.id);
-      renderItems();
-      setActiveTab("words");
-    }
-    els.jotWord.value = "";
-    els.jotContext.value = "";
-    autoResizeJotContext();
-    closeJotLookupBox();
-    setPendingTimestamp(null);
-    setStatus(els.jotStatus, t("saved"), false, { autoClearMs: 2500 });
-    els.jotWord.focus();
-  } catch (err) {
-    if (gen === state.loadGeneration) {
-      setStatus(els.jotStatus, err.message, true);
-    }
-  } finally {
-    els.jotSubmitBtn.disabled = false;
-  }
-});
-
-els.promoteSelectedBtn.addEventListener("click", async () => {
-  const itemIds = Array.from(state.selectedIds);
-  if (!itemIds.length || els.promoteSelectedBtn.disabled) return;
-  const gen = state.loadGeneration;
-  els.promoteSelectedBtn.disabled = true;
-  setStatus(els.promoteStatus, t("adding_to_dict"));
+  if (els.promoteSelectedBtn) els.promoteSelectedBtn.disabled = true;
+  setStatus(statusEl, t("adding_to_dict"));
   try {
     const resp = await apiRequest("/api/v1/page-note/promote", {
       method: "POST",
       body: JSON.stringify({ item_ids: itemIds }),
     });
-    if (gen !== state.loadGeneration) return;
+    if (gen !== state.loadGeneration) return false;
     const byId = new Map((resp.results || []).map((r) => [r.item_id, r]));
     let created = 0;
     let duplicates = 0;
@@ -1759,20 +2127,123 @@ els.promoteSelectedBtn.addEventListener("click", async () => {
       }
       return item;
     });
-    state.selectedIds.clear();
+    if (clearSelection) {
+      state.selectedIds.clear();
+    } else {
+      itemIds.forEach((id) => state.selectedIds.delete(id));
+    }
     renderItems();
     const parts = [];
     if (created) parts.push(t("promote_added", { n: created }));
     if (duplicates) parts.push(t("promote_linked", { n: duplicates }));
     if (errorMessages.length) parts.push(errorMessages.join("; "));
-    setStatus(els.promoteStatus, parts.join(" · ") || t("promote_done"), errorMessages.length > 0);
+    setStatus(
+      statusEl,
+      parts.join(" · ") || t("promote_done"),
+      errorMessages.length > 0,
+      errorMessages.length === 0 ? { autoClearMs: 3000 } : {}
+    );
+    fetchSummary({ force: true });
+    if (state.searchLoadedOnce && created > 0) {
+      runDictSearch(els.dictSearchInput ? els.dictSearchInput.value : "");
+    }
+    return errorMessages.length === 0;
   } catch (err) {
     if (gen === state.loadGeneration) {
-      setStatus(els.promoteStatus, t("promote_failed", { err: err.message }), true);
+      setStatus(statusEl, t("promote_failed", { err: err.message }), true);
+    }
+    return false;
+  } finally {
+    if (els.promoteSelectedBtn) els.promoteSelectedBtn.disabled = false;
+  }
+}
+
+async function submitJot({ promoteNow = false } = {}) {
+  if (
+    !hasConfig() ||
+    !isHttpUrl(state.rawUrl) ||
+    els.jotSubmitBtn.disabled ||
+    (els.jotAddBtn && els.jotAddBtn.disabled)
+  ) {
+    return;
+  }
+  const word = els.jotWord.value.trim();
+  if (!word) {
+    els.jotWord.focus();
+    return;
+  }
+
+  const gen = state.loadGeneration;
+  const targetUrl = state.canonicalUrl || state.rawUrl;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const freshTitle = (tab && tab.title) || state.title;
+  if (gen === state.loadGeneration) state.title = freshTitle;
+
+  els.jotSubmitBtn.disabled = true;
+  if (els.jotAddBtn) els.jotAddBtn.disabled = true;
+  setStatus(els.jotStatus, promoteNow ? t("adding_to_dict") : t("saving"));
+  try {
+    const resp = await apiRequest("/api/v1/page-note/items", {
+      method: "POST",
+      body: JSON.stringify({
+        url: targetUrl,
+        title: freshTitle,
+        word,
+        context: els.jotContext.value.trim(),
+        timestamp_seconds: state.pendingTimestamp,
+      }),
+    });
+    if (gen !== state.loadGeneration) return;
+    let createdItemId = null;
+    if (resp.item) {
+      createdItemId = resp.item.id;
+      state.items.push(resp.item);
+      if (!promoteNow) {
+        state.selectedIds.add(resp.item.id);
+      }
+      renderItems();
+      setActiveTab("words");
+    }
+    els.jotWord.value = "";
+    els.jotContext.value = "";
+    autoResizeJotContext();
+    closeJotLookupBox();
+    setPendingTimestamp(null);
+    if (promoteNow && createdItemId !== null) {
+      await promoteItemIds([createdItemId], {
+        statusEl: els.jotStatus,
+        clearSelection: false,
+      });
+    } else {
+      setStatus(els.jotStatus, t("saved"), false, { autoClearMs: 2500 });
+      fetchSummary({ force: true });
+    }
+    els.jotWord.focus();
+  } catch (err) {
+    if (gen === state.loadGeneration) {
+      setStatus(els.jotStatus, err.message, true);
     }
   } finally {
-    els.promoteSelectedBtn.disabled = false;
+    els.jotSubmitBtn.disabled = false;
+    if (els.jotAddBtn) els.jotAddBtn.disabled = false;
   }
+}
+
+els.jotForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  submitJot({ promoteNow: false });
+});
+
+if (els.jotAddBtn) {
+  els.jotAddBtn.addEventListener("click", () => {
+    submitJot({ promoteNow: true });
+  });
+}
+
+els.promoteSelectedBtn.addEventListener("click", () => {
+  const itemIds = Array.from(state.selectedIds);
+  if (!itemIds.length || els.promoteSelectedBtn.disabled) return;
+  promoteItemIds(itemIds, { statusEl: els.promoteStatus, clearSelection: true });
 });
 
 els.notesTextarea.addEventListener("input", () => {
@@ -1784,24 +2255,41 @@ if (els.jotContext) {
   els.jotContext.addEventListener("input", autoResizeJotContext);
 }
 
-if (els.tabBtnWords && els.tabBtnNotes) {
-  els.tabBtnWords.addEventListener("click", () => setActiveTab("words"));
-  els.tabBtnNotes.addEventListener("click", () => setActiveTab("notes"));
-  [els.tabBtnWords, els.tabBtnNotes].forEach((btn) => {
-    btn.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-        event.preventDefault();
-        const next = state.activeTab === "words" ? "notes" : "words";
-        setActiveTab(next);
-        (next === "words" ? els.tabBtnWords : els.tabBtnNotes).focus();
-      }
-    });
+if (els.dictSearchInput) {
+  els.dictSearchInput.addEventListener("input", () => {
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    const val = els.dictSearchInput.value;
+    state.searchTimer = setTimeout(() => {
+      state.searchTimer = null;
+      runDictSearch(val);
+    }, 260);
   });
 }
+
+const tabOrder = [
+  { name: "words", btn: els.tabBtnWords },
+  { name: "notes", btn: els.tabBtnNotes },
+  { name: "search", btn: els.tabBtnSearch },
+].filter((entry) => Boolean(entry.btn));
+
+tabOrder.forEach(({ name, btn }, idx) => {
+  btn.addEventListener("click", () => setActiveTab(name));
+  btn.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      const delta = event.key === "ArrowRight" ? 1 : -1;
+      const next = tabOrder[(idx + delta + tabOrder.length) % tabOrder.length];
+      setActiveTab(next.name);
+      next.btn.focus();
+    }
+  });
+});
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     flushPendingNotesSave({ keepalive: true });
+  } else {
+    fetchSummary({ force: false });
   }
 });
 
@@ -1827,6 +2315,6 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
 (async function init() {
   await loadSettings();
-  await refreshActiveTab();
+  await Promise.all([refreshActiveTab(), fetchSummary({ force: true })]);
   await consumePendingCapture();
 })();

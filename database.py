@@ -2019,23 +2019,27 @@ def db_get_entries_by_ids(
 def db_get_primary_definitions_by_entry_ids(
     user_id: int, entry_ids: list[int]
 ) -> dict[int, str]:
-    """Return {entry_id: first_definition_text} for active entries owned by `user_id`."""
+    """Return {entry_id: first_definition_text} for active entries owned by `user_id`
+    without loading Entry.example blobs."""
     if not entry_ids:
         return {}
     with Session(engine) as session:
-        entries = (
-            session.query(Entry)
+        rows = (
+            session.query(Definition.question_id, Definition.text)
+            .join(Entry, Definition.question_id == Entry.id)
             .filter(
                 Entry.user_id == user_id,
                 Entry.is_hidden == False,
                 Entry.id.in_(entry_ids),
             )
+            .order_by(Definition.question_id.asc(), Definition.id.asc())
             .all()
         )
-        return {
-            entry.id: (entry.definitions[0].text if entry.definitions else "")
-            for entry in entries
-        }
+        result: dict[int, str] = {}
+        for qid, text in rows:
+            if qid not in result:
+                result[qid] = text or ""
+        return result
 
 
 def db_import_user_data(

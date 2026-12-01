@@ -17,6 +17,7 @@ CHANGELOG_ENTRIES: list[dict[str, Any]] = [
                 "Listening / Dictation mode (/review?mode=listen): hear words at 1× or 0.75× slow speed, type what you hear with typo tolerance, and use homophone-aware progressive hints.",
                 "Optional Gemini AI Pronunciation Grading: tap Grade (or press g) after recording your voice on any entry sheet or Review card for stress & phoneme coaching.",
                 "Optional AI Draft definitions on Capture Inbox, Add Entry, and entry sheets — tailored to your captured context without overwriting your sentences.",
+                "Chrome Side Panel Extension v1.1.0: toolbar due-review badge + streak pill, AI Draft on captured items, in-panel Glossbook Search tab (even on New Tab), and one-click Jot & Add.",
             ],
         },
         "zh-CN": {
@@ -27,6 +28,7 @@ CHANGELOG_ENTRIES: list[dict[str, Any]] = [
                 "听写模式（/review?mode=listen）：支持常速与 0.75× 慢速听音拼写、单字母笔误容错，以及针对同音词优化的渐进提示。",
                 "可选 Gemini AI 发音评分：在词条页或复习卡片录音后点击「AI 评分」（或按 g），即时获取重音与音素改进建议。",
                 "可选 AI 释义草稿：在收集箱、新增词条与词条释义编辑区一键生成贴合语境的释义与例句，绝不覆盖已抓取的原句。",
+                "Chrome 侧边栏扩展 v1.1.0：新增工具栏待复习角标与连续打卡提示、收集词条 AI 释义、侧边栏全词库搜索（新标签页也可用）以及一键「记录并入库」。",
             ],
         },
     },

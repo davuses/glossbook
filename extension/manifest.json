@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Glossbook Side Panel",
-  "version": "1.0.0",
-  "description": "Per-page scratchpad notes and batch vocabulary capture for Glossbook.",
+  "version": "1.1.0",
+  "description": "Per-page scratchpad notes, AI definitions, quick dictionary search, and due-review badge for Glossbook.",
   "permissions": [
     "sidePanel",
     "tabs",
     "contextMenus",
     "storage",
-    "scripting"
+    "scripting",
+    "alarms"
   ],
   "host_permissions": [
     "http://*/*",

@@ -472,3 +472,70 @@ async def test_delete_page_note_and_clear_promoted_items(
     assert "https://example.com/two" not in {
         n.url for n in database.db_list_page_notes(admin_user.id)
     }
+
+
+async def test_extension_v11_summary_and_quick_search_preview(
+    client, admin_user, configured_api_token, monkeypatch
+):
+    headers = {"Authorization": f"Bearer {configured_api_token}"}
+
+    e_id = database.db_add_entry(
+        admin_user.id,
+        "Morning mist fades fast. - ephemeral",
+        definition_text="**adjective** Lasting for a very short time.",
+        example_text="Morning mist is ephemeral.",
+    )
+    # Schedule a due listen card + 1 pending inbox capture item
+    assert database.db_grade_review_card(admin_user.id, e_id, "listen", "again")
+    with database.Session(database.engine) as session:
+        rs = session.get(database.ReviewState, (e_id, "listen"))
+        assert rs is not None
+        rs.due_at = int(database.time.time()) - 60
+        session.commit()
+
+    await client.post(
+        "/api/v1/page-note/items",
+        json={"url": "https://example.com/article", "title": "Read", "word": "laconic"},
+        headers=headers,
+    )
+
+    monkeypatch.setenv("DICTIONARY_GEMINI_API_KEY", "test-key")
+    summary_resp = await client.get(
+        "/api/v1/summary?tz=Asia/Shanghai", headers=headers
+    )
+    assert summary_resp.status_code == 200
+    assert summary_resp.headers.get("cache-control") == "no-store"
+    s = summary_resp.json()
+    assert s["due_count"] == 1
+    assert s["due_review_url"] == "/review?mode=listen"
+    assert s["reviewed_today"] == 1
+    assert s["streak_days"] >= 1
+    assert s["pending_inbox_count"] == 1
+    assert s["ai_enabled"] is True
+    assert s["latest_extension_version"] == "1.1.0"
+
+    # page-note includes ai_enabled + latest_extension_version
+    pn_resp = await client.get(
+        "/api/v1/page-note?url=https://example.com/article", headers=headers
+    )
+    assert pn_resp.status_code == 200
+    assert pn_resp.json()["ai_enabled"] is True
+    assert pn_resp.json()["latest_extension_version"] == "1.1.0"
+
+    # quick-search without include_preview omits definition_preview/ipa
+    qs_plain = await client.get("/api/v1/quick-search?q=ephem", headers=headers)
+    assert qs_plain.status_code == 200
+    assert len(qs_plain.json()["items"]) == 1
+    assert "definition_preview" not in qs_plain.json()["items"][0]
+
+    # quick-search with include_preview=true includes ipa + plain definition_preview
+    qs_prev = await client.get(
+        "/api/v1/quick-search?q=ephem&include_preview=true", headers=headers
+    )
+    assert qs_prev.status_code == 200
+    item = qs_prev.json()["items"][0]
+    assert item["word"] == "ephemeral"
+    assert "ipa" in item
+    assert "Lasting for a very short time." in item["definition_preview"]
+    assert "**" not in item["definition_preview"]
+

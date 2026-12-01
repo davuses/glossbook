@@ -24,10 +24,13 @@ from database import (
     UserRecord,
     db_add_capture_item,
     db_clear_promoted_items,
+    db_count_pending_capture_items,
     db_delete_capture_item,
     db_delete_page_note,
     db_get_entries_by_ids,
     db_get_page_note_by_url,
+    db_get_primary_definitions_by_entry_ids,
+    db_get_review_progress,
     db_promote_capture_items,
     db_update_capture_item,
     db_upsert_page_note,
@@ -35,13 +38,16 @@ from database import (
 from utils import (
     EXTENSION_VERSION,
     get_all_words,
+    get_due_review_summary,
     get_IPA,
     get_IPA_batch,
     get_thesaurus_senses_plain,
     invalidate_quiz_pool_cache,
     invalidate_words_cache,
     normalize_page_url,
+    normalize_pronoun_casing,
     parse_entry_text,
+    strip_markdown_to_plain,
     validate_entry_fields,
 )
 
@@ -147,8 +153,31 @@ def get_page_note(
     all_words = get_all_words(current_user.id)
     payload = _serialize_page_note(canonical_url, note, all_words, fallback_title=title)
     payload["latest_extension_version"] = EXTENSION_VERSION
+    payload["ai_enabled"] = is_ai_configured()
     return JSONResponse(
         payload,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api_router.get("/summary", response_class=JSONResponse)
+def get_user_summary(
+    tz: str = Query("", max_length=64),
+    current_user: UserRecord = Depends(require_api_user),
+):
+    due_count, due_review_url = get_due_review_summary(current_user.id)
+    progress = db_get_review_progress(current_user.id, tz_name=tz or None)
+    pending_inbox_count = db_count_pending_capture_items(current_user.id)
+    return JSONResponse(
+        {
+            "due_count": due_count,
+            "due_review_url": due_review_url,
+            "reviewed_today": progress.reviewed_today,
+            "streak_days": progress.streak_days,
+            "pending_inbox_count": pending_inbox_count,
+            "ai_enabled": is_ai_configured(),
+            "latest_extension_version": EXTENSION_VERSION,
+        },
         headers={"Cache-Control": "no-store"},
     )
 
@@ -348,6 +377,7 @@ def lookup_word(
 def quick_search_entries(
     q: str = Query(""),
     limit: int = Query(12, ge=1, le=25),
+    include_preview: bool = Query(False),
     current_user: UserRecord = Depends(require_api_user),
 ):
     from database import db_quick_search
@@ -370,10 +400,37 @@ def quick_search_entries(
         parsed.append((rank, -eid, word, context))
     if ql:
         parsed.sort(key=lambda item: (item[0], item[1]))
-    items = [
-        {"id": -neg_id, "word": word, "context": context}
-        for _, neg_id, word, context in parsed[:limit]
-    ]
+    top = parsed[:limit]
+
+    ipa_map: dict[str, str] = {}
+    defs_by_id: dict[int, str] = {}
+    if include_preview and top:
+        try:
+            ipa_map = get_IPA_batch(word for _, _, word, _ in top)
+        except Exception:
+            ipa_map = {}
+        defs_by_id = db_get_primary_definitions_by_entry_ids(
+            current_user.id, [-neg_id for _, neg_id, _, _ in top]
+        )
+
+    items = []
+    for _, neg_id, word, context in top:
+        eid = -neg_id
+        entry_obj: dict[str, object] = {"id": eid, "word": word, "context": context}
+        if include_preview:
+            entry_obj["ipa"] = ipa_map.get(word, "")
+            raw_def = defs_by_id.get(eid, "")
+            if raw_def:
+                plain = " ".join(
+                    normalize_pronoun_casing(strip_markdown_to_plain(raw_def)).split()
+                )
+                if len(plain) > 180:
+                    plain = plain[:177].rstrip() + "…"
+                entry_obj["definition_preview"] = plain
+            else:
+                entry_obj["definition_preview"] = ""
+        items.append(entry_obj)
+
     return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
 

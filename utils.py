@@ -45,7 +45,7 @@ from thesaurus import ThesaurusSense, fetch_thesaurus_senses, lookup_thesaurus
 
 
 ENTRY_TEXT_SEPARATOR = " - "
-EXTENSION_VERSION = "1.0.0"
+EXTENSION_VERSION = "1.1.0"
 
 
 def parse_entry_text(text: str) -> tuple[str, str]:
@@ -1197,6 +1197,23 @@ def count_due_reviews(
     pool = get_quiz_pool(user_id)
     pool_ids = {c.entry_id for c in pool}
     return len(due_ids & pool_ids)
+
+
+def get_due_review_summary(
+    user_id: int, *, now: int | None = None
+) -> tuple[int, str]:
+    """Return (total_due_count, due_review_url) across all review modes."""
+    due_cloze = count_due_reviews(user_id, mode="cloze", now=now)
+    due_meaning = count_due_reviews(user_id, mode="meaning", now=now)
+    due_listen = count_due_reviews(user_id, mode="listen", now=now)
+    total_due = due_cloze + due_meaning + due_listen
+    if due_cloze > 0 or (due_meaning == 0 and due_listen == 0):
+        due_url = "/review"
+    elif due_meaning > 0:
+        due_url = "/review?mode=meaning"
+    else:
+        due_url = "/review?mode=listen"
+    return total_due, due_url
 
 
 def _select_srs_candidates(

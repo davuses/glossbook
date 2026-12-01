@@ -1,3 +1,84 @@
+const DUE_BADGE_ALARM = "glossbook-due-badge";
+const DUE_BADGE_PERIOD_MINUTES = 15;
+const DUE_BADGE_BG = "#0F6B56";
+
+function getLocalTimeZone() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz && tz.length <= 64 ? tz : "";
+  } catch {
+    return "";
+  }
+}
+
+async function applyDueBadge(dueCount) {
+  const n = Number(dueCount) || 0;
+  const text = n > 99 ? "99+" : n > 0 ? String(n) : "";
+  try {
+    await chrome.action.setBadgeText({ text });
+    if (text) {
+      await chrome.action.setBadgeBackgroundColor({ color: DUE_BADGE_BG });
+      if (typeof chrome.action.setBadgeTextColor === "function") {
+        await chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
+      }
+    }
+  } catch (err) {
+    console.warn("setBadgeText failed:", err);
+  }
+}
+
+async function ensureBadgeAlarm() {
+  if (!chrome.alarms) return;
+  try {
+    const existing = await chrome.alarms.get(DUE_BADGE_ALARM);
+    if (!existing) {
+      chrome.alarms.create(DUE_BADGE_ALARM, {
+        periodInMinutes: DUE_BADGE_PERIOD_MINUTES,
+      });
+    }
+  } catch (err) {
+    console.warn("ensureBadgeAlarm failed:", err);
+  }
+}
+
+async function refreshDueBadge() {
+  try {
+    const stored = await chrome.storage.local.get(["serverUrl", "apiToken"]);
+    const serverUrl = (stored.serverUrl || "").trim().replace(/\/+$/, "");
+    const apiToken = (stored.apiToken || "").trim();
+    if (!serverUrl || !apiToken) {
+      await applyDueBadge(0);
+      return;
+    }
+    const tz = getLocalTimeZone();
+    const qs = tz ? "?tz=" + encodeURIComponent(tz) : "";
+    const signal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(8000)
+        : undefined;
+    const resp = await fetch(`${serverUrl}/api/v1/summary${qs}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
+    });
+    if (resp.status === 401 || resp.status === 403) {
+      await applyDueBadge(0);
+      return;
+    }
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => null);
+    if (data && typeof data.due_count === "number") {
+      await applyDueBadge(data.due_count);
+    }
+  } catch {
+    // Keep last known badge on transient network/offline errors.
+  }
+}
+
 chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
   .catch((err) => console.error("setPanelBehavior failed:", err));
@@ -10,6 +91,28 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ["selection", "page"],
     });
   });
+  ensureBadgeAlarm();
+  refreshDueBadge();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureBadgeAlarm();
+  refreshDueBadge();
+});
+
+if (chrome.alarms) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === DUE_BADGE_ALARM) {
+      refreshDueBadge();
+    }
+  });
+}
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+  if (changes.serverUrl || changes.apiToken) {
+    refreshDueBadge();
+  }
 });
 
 async function extractPageCapture(hintWord = "") {
@@ -390,6 +493,11 @@ chrome.commands.onCommand.addListener((command, tab) => {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
+
+  if (message.type === "syncBadge") {
+    applyDueBadge(message.dueCount).then(() => sendResponse({ ok: true }));
+    return true;
+  }
 
   if (message.type === "grabFromActiveTab") {
     chrome.tabs

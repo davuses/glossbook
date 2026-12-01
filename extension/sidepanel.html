@@ -23,7 +23,14 @@
     </div>
     <div id="page-banner" class="sp-page-banner">
       <div id="page-title" class="sp-page-title" data-i18n="loading_tab">Loading tab&hellip;</div>
-      <div id="page-url" class="sp-page-url"></div>
+    </div>
+    <div id="review-bar" class="sp-review-bar" hidden>
+      <a id="review-bar-link" class="sp-review-pill" href="#" target="_blank" rel="noopener noreferrer" hidden>
+        <span class="sp-review-dot" aria-hidden="true"></span>
+        <span id="review-bar-due-text"></span>
+        <span aria-hidden="true">&rarr;</span>
+      </a>
+      <span id="review-bar-streak" class="sp-review-streak" hidden></span>
     </div>
   </header>
 
@@ -70,7 +77,7 @@
   <div id="global-notice" class="sp-notice" hidden></div>
 
   <main id="workspace" class="sp-workspace" hidden>
-    <section class="sp-composer">
+    <section id="composer-section" class="sp-composer">
       <form id="jot-form">
         <div class="sp-composer-word-row">
           <input id="jot-word" class="sp-input sp-word-input" type="text" placeholder="Word or phrase (e.g. finances)" data-i18n-placeholder="jot_word_placeholder" autocomplete="off" required>
@@ -82,10 +89,11 @@
           <button id="clear-ts-btn" class="sp-link-btn" type="button" data-i18n="clear_ts">Clear timestamp</button>
         </div>
         <div class="sp-row sp-composer-actions">
-          <button id="jot-submit-btn" class="sp-btn sp-btn-primary" type="submit" data-i18n="jot_word">Jot word</button>
+          <button id="jot-submit-btn" class="sp-btn sp-btn-primary" type="submit" data-i18n="jot_short">Jot</button>
+          <button id="jot-add-btn" class="sp-btn" type="button" data-i18n="jot_and_add">Jot &amp; Add</button>
           <button id="jot-lookup-btn" class="sp-btn sp-btn-ghost" type="button" data-i18n="lookup">Lookup</button>
-          <span id="jot-status" class="sp-status"></span>
         </div>
+        <div id="jot-status" class="sp-status sp-composer-status" hidden></div>
         <div id="jot-lookup-box" class="sp-lookup-box sp-jot-lookup" hidden></div>
       </form>
     </section>
@@ -99,24 +107,42 @@
         <span data-i18n="tab_notes">Notes</span>
         <span id="notes-tab-dot" class="sp-tab-dot" hidden aria-hidden="true"></span>
       </button>
+      <button type="button" class="sp-tab-btn" id="tab-btn-search" role="tab" aria-selected="false" aria-controls="tab-panel-search" data-sp-tab="search">
+        <span data-i18n="tab_search">Search</span>
+      </button>
     </div>
 
     <section id="tab-panel-words" class="sp-tab-panel" role="tabpanel" aria-labelledby="tab-btn-words">
-      <div id="items-toolbar" class="sp-items-toolbar" hidden>
-        <button id="toggle-select-all-btn" class="sp-link-btn" type="button" data-i18n="select_all">Select all</button>
-        <button id="promote-selected-btn" class="sp-btn sp-btn-primary" type="button" hidden data-i18n="add_selected">Add selected</button>
+      <p id="words-non-http-empty" class="sp-empty" hidden data-i18n="notice_open_page">Open a web page or YouTube video to take notes and capture vocabulary.</p>
+      <div id="words-page-content" class="sp-panel-content">
+        <div id="items-toolbar" class="sp-items-toolbar" hidden>
+          <button id="toggle-select-all-btn" class="sp-link-btn" type="button" data-i18n="select_all">Select all</button>
+          <button id="promote-selected-btn" class="sp-btn sp-btn-primary" type="button" hidden data-i18n="add_selected">Add selected</button>
+        </div>
+        <p id="items-empty" class="sp-empty" data-i18n="items_empty">No words jotted for this page yet.</p>
+        <ul id="items-list" class="sp-items"></ul>
+        <div id="promote-status" class="sp-status"></div>
       </div>
-      <p id="items-empty" class="sp-empty" data-i18n="items_empty">No words jotted for this page yet.</p>
-      <ul id="items-list" class="sp-items"></ul>
-      <div id="promote-status" class="sp-status"></div>
     </section>
 
     <section id="tab-panel-notes" class="sp-tab-panel sp-tab-panel--notes" role="tabpanel" aria-labelledby="tab-btn-notes" hidden>
-      <div class="sp-notes-head">
-        <span class="sp-notes-label" data-i18n="scratchpad">Page scratchpad</span>
-        <span id="notes-status" class="sp-status" data-i18n="auto_saved">Auto-saved</span>
+      <p id="notes-non-http-empty" class="sp-empty" hidden data-i18n="notice_open_page">Open a web page or YouTube video to take notes and capture vocabulary.</p>
+      <div id="notes-page-content" class="sp-panel-content sp-panel-content--notes">
+        <div class="sp-notes-head">
+          <span class="sp-notes-label" data-i18n="scratchpad">Page scratchpad</span>
+          <span id="notes-status" class="sp-status" data-i18n="auto_saved">Auto-saved</span>
+        </div>
+        <textarea id="notes-textarea" class="sp-textarea sp-notes-textarea" placeholder="Freeform Markdown notes for this video or article&hellip;" data-i18n-placeholder="scratchpad_placeholder"></textarea>
       </div>
-      <textarea id="notes-textarea" class="sp-textarea sp-notes-textarea" placeholder="Freeform Markdown notes for this video or article&hellip;" data-i18n-placeholder="scratchpad_placeholder"></textarea>
+    </section>
+
+    <section id="tab-panel-search" class="sp-tab-panel sp-tab-panel--search" role="tabpanel" aria-labelledby="tab-btn-search" hidden>
+      <div class="sp-search-bar">
+        <input id="dict-search-input" class="sp-input" type="search" placeholder="Search your Glossbook…" data-i18n-placeholder="search_placeholder" autocomplete="off">
+      </div>
+      <div id="dict-search-status" class="sp-status sp-search-status" hidden></div>
+      <p id="dict-search-empty" class="sp-empty" hidden data-i18n="search_empty">No matching words in your Glossbook.</p>
+      <ul id="dict-search-list" class="sp-search-list"></ul>
     </section>
   </main>
 

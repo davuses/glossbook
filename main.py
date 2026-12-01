@@ -120,6 +120,7 @@ from utils import (
     build_user_export_markdown,
     count_due_reviews,
     get_all_words,
+    get_due_review_summary,
     get_how_long_ago,
     get_IPA,
     get_IPA_batch,
@@ -871,16 +872,7 @@ def root_page(
             _, bookmark_word = parse_entry_text(bm_entry.text)
     seven_days_ago = int(time.time()) - 7 * 86400
     question, next_exclude = _next_quiz_question(current_user.id, "")
-    due_cloze_count = count_due_reviews(current_user.id, mode="cloze")
-    due_meaning_count = count_due_reviews(current_user.id, mode="meaning")
-    due_listen_count = count_due_reviews(current_user.id, mode="listen")
-    due_review_count = due_cloze_count + due_meaning_count + due_listen_count
-    if due_cloze_count > 0 or (due_meaning_count == 0 and due_listen_count == 0):
-        due_review_url = "/review"
-    elif due_meaning_count > 0:
-        due_review_url = "/review?mode=meaning"
-    else:
-        due_review_url = "/review?mode=listen"
+    due_review_count, due_review_url = get_due_review_summary(current_user.id)
     tz_cookie = urllib.parse.unquote(request.cookies.get("glossbook_tz", ""))
     review_progress = db_get_review_progress(current_user.id, tz_name=tz_cookie)
     context = {

@@ -5,10 +5,14 @@
     data-headword="{{ question.headword or question.word }}"
     data-blanked="{{ question.blanked_sentence }}"
     data-parts="{{ (question.sentence_parts | list) | tojson | forceescape }}"
-    data-matches="{{ (question.sentence_matches | list) | tojson | forceescape }}">
+    data-matches="{{ (question.sentence_matches | list) | tojson | forceescape }}"
+    data-letter-hint="{{ question.letter_hint or '' }}"
+    data-meaning-hint="{{ question.meaning_hint or '' }}">
     <p class="quiz-sentence">{{ question.blanked_sentence }}</p>
+    <p class="review-hint-box quiz-hint-box" hidden></p>
     <div class="quiz-actions">
         <button type="button" class="button button-primary quiz-reveal-btn" onclick="toggleQuizAnswer(this)">{{ t('quiz.show_answer') }}</button>
+        <button type="button" class="button button-ghost quiz-hint-btn" onclick="showQuizHint(this)"{% if not question.letter_hint and not question.meaning_hint %} hidden{% endif %}>{{ t('review.hint') }}</button>
         {% if action_label %}<button type="button" class="button button-ghost" data-exclude="{{ action_exclude or '' }}"{% if action_id %} id="{{ action_id }}"{% endif %}>{{ action_label }}</button>{% endif %}
     </div>
     <div class="quiz-answer" hidden>

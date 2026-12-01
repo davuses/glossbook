@@ -308,6 +308,59 @@ function renderClozeSentence(el, parts, matches, filled, blankedFallback, blankT
   });
 }
 
+function resetQuizHint(card) {
+  if (!card) return;
+  card.dataset.hintLevel = "0";
+  const hintBox = card.querySelector(".quiz-hint-box");
+  if (hintBox) {
+    hintBox.textContent = "";
+    hintBox.hidden = true;
+  }
+  const hintBtn = card.querySelector(".quiz-hint-btn");
+  if (hintBtn) {
+    const hasAny = Boolean(card.dataset.letterHint || card.dataset.meaningHint);
+    hintBtn.hidden = !hasAny;
+    hintBtn.textContent = uiText("review_hint", {}, "Hint");
+  }
+}
+
+function showQuizHint(button) {
+  const card = button && button.closest(".quiz-card");
+  if (!card) return;
+  const answer = card.querySelector(".quiz-answer");
+  if (answer && !answer.hidden) return;
+
+  const level = Number(card.dataset.hintLevel || "0");
+  const letterHint = card.dataset.letterHint || "";
+  const meaningHint = card.dataset.meaningHint || "";
+  const sentenceEl = card.querySelector(".quiz-sentence");
+  const hintBox = card.querySelector(".quiz-hint-box");
+
+  if (level === 0 && letterHint) {
+    card.dataset.hintLevel = "1";
+    let parts = [];
+    let matches = [];
+    try {
+      parts = JSON.parse(card.dataset.parts || "[]");
+      matches = JSON.parse(card.dataset.matches || "[]");
+    } catch (_) {}
+    renderClozeSentence(sentenceEl, parts, matches, false, card.dataset.blanked || "", letterHint);
+    if (meaningHint) {
+      button.textContent = uiText("review_hint_meaning", {}, "Meaning hint");
+    } else {
+      button.hidden = true;
+    }
+    return;
+  }
+
+  if (level < 2 && meaningHint && hintBox) {
+    card.dataset.hintLevel = "2";
+    hintBox.textContent = meaningHint;
+    hintBox.hidden = false;
+    button.hidden = true;
+  }
+}
+
 function toggleQuizAnswer(button) {
   const card = button.closest(".quiz-card");
   if (!card) return;
@@ -327,6 +380,15 @@ function toggleQuizAnswer(button) {
     matches = JSON.parse(card.dataset.matches || "[]");
   } catch (_) {}
   renderClozeSentence(sentenceEl, parts, matches, isHidden, card.dataset.blanked || "");
+
+  if (isHidden) {
+    const hintBox = card.querySelector(".quiz-hint-box");
+    if (hintBox) hintBox.hidden = true;
+    const hintBtn = card.querySelector(".quiz-hint-btn");
+    if (hintBtn) hintBtn.hidden = true;
+  } else {
+    resetQuizHint(card);
+  }
 
   if (isHidden && card.dataset.entryId && card.dataset.seen !== "true") {
     card.dataset.seen = "true";
@@ -375,7 +437,10 @@ document.addEventListener("DOMContentLoaded", function () {
         card.dataset.blanked = data.blanked_sentence || "";
         card.dataset.parts = JSON.stringify(data.sentence_parts || []);
         card.dataset.matches = JSON.stringify(data.sentence_matches || []);
+        card.dataset.letterHint = data.letter_hint || "";
+        card.dataset.meaningHint = data.meaning_hint || "";
         delete card.dataset.seen;
+        resetQuizHint(card);
         renderClozeSentence(
           card.querySelector(".quiz-sentence"),
           data.sentence_parts || [],

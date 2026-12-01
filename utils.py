@@ -931,6 +931,8 @@ class QuizQuestion:
     sentence_parts: tuple[str, ...] = ()
     sentence_matches: tuple[str, ...] = ()
     definition_preview: str = ""
+    letter_hint: str = ""
+    meaning_hint: str = ""
 
 
 @dataclass(frozen=True)
@@ -1096,6 +1098,12 @@ def pick_random_question(
         sentence_parts=question.sentence_parts,
         sentence_matches=question.sentence_matches,
         definition_preview=def_preview,
+        letter_hint=build_letter_hint(question.word),
+        meaning_hint=build_meaning_hint(
+            raw_def,
+            question.headword or question.word,
+            question.sentence_matches,
+        ),
     )
 
 

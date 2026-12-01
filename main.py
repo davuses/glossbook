@@ -941,6 +941,8 @@ def quiz_next(
             "sentence_parts": list(question.sentence_parts),
             "sentence_matches": list(question.sentence_matches),
             "definition_preview": question.definition_preview,
+            "letter_hint": question.letter_hint,
+            "meaning_hint": question.meaning_hint,
             "next_exclude": next_exclude,
         },
         headers={"Cache-Control": "no-store"},

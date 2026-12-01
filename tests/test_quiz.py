@@ -656,5 +656,29 @@ async def test_listen_mode_review_session_and_grading(client, admin_user):
     assert len(imported_listen) == 1
 
 
+@pytest.mark.anyio
+async def test_today_desk_quiz_card_includes_progressive_hints(client, admin_user):
+    await _login(client)
+    database.db_add_entry(
+        admin_user.id,
+        "lucid",
+        definition_text="Clear and easy to understand.",
+        example_text="She gave a lucid explanation of the plan.",
+    )
+    utils.invalidate_quiz_pool_cache(admin_user.id)
+
+    root_resp = await client.get("/")
+    assert root_resp.status_code == 200
+    assert "quiz-hint-btn" in root_resp.text
+    assert 'data-letter-hint="l____"' in root_resp.text
+    assert 'data-meaning-hint="Clear and easy to understand."' in root_resp.text
+
+    next_resp = await client.get("/quiz/next")
+    assert next_resp.status_code == 200
+    payload = next_resp.json()
+    assert payload["letter_hint"] == "l____"
+    assert payload["meaning_hint"] == "Clear and easy to understand."
+
+
 
 

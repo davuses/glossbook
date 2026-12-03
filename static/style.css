@@ -2479,22 +2479,24 @@ body.page-narrow .app-main > article {
   100% { background: transparent; }
 }
 
-.entry-col {
-  width: 28%;
-}
+@media (min-width: 681px) {
+  .entry-col {
+    width: 28%;
+  }
 
-.entries-table--only .entry-col {
-  width: 100%;
-}
+  .entries-table--only .entry-col {
+    width: 100%;
+  }
 
-.entries-table--definitions .entry-col,
-.entries-table--examples .entry-col {
-  width: 22%;
-}
+  .entries-table--definitions .entry-col,
+  .entries-table--examples .entry-col {
+    width: 22%;
+  }
 
-.entries-table--definitions .context-col,
-.entries-table--examples .context-col {
-  width: 28%;
+  .entries-table--definitions .context-col,
+  .entries-table--examples .context-col {
+    width: 28%;
+  }
 }
 
 .visit-col {
@@ -2725,6 +2727,18 @@ th.visit-col {
   .entries-table td {
     padding: 2px 0;
     border: none;
+  }
+
+  .entries-table td:empty {
+    display: none;
+  }
+
+  .entries-table td.entry-col {
+    margin-bottom: 4px;
+  }
+
+  .entries-table td.context-col {
+    margin-bottom: 6px;
   }
 
   .entries-table td.visit-col {

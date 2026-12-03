@@ -317,34 +317,51 @@ def draft_definition(
     api_key: str | None = None,
     model: str | None = None,
 ) -> DraftDefinitionResult:
-    """Draft a concise learner definition + cloze-ready example sentence using Gemini."""
+    """Draft a Longman/Oxford Learner-style plain-English definition + cloze-ready example."""
     clean_word = " ".join((word or "").split())
     if not clean_word or len(clean_word) > 120:
         raise AIValidationError("Word must be 1–120 characters.")
     clean_context = " ".join((context or "").split())[:1000]
-    use_zh = feedback_lang == "zh-CN"
+    _ = feedback_lang  # Definitions stay pure learner-English (LDOCE/OALD style)
 
     resolved_key, resolved_model = _resolve_credentials(api_key=api_key, model=model)
     client = _get_client(resolved_key)
 
     format_rule = (
-        "Format definition_md as 1–2 crisp plain-text lines without Markdown headings or code blocks (plain text reads best in an inbox card)."
+        "Format definition_md as 1 short plain-text sentence or clause (no Markdown, no headings, no part-of-speech prefix)."
         if compact
-        else "Format definition_md in crisp, scannable Markdown (e.g. **part of speech** followed by a concise definition, and 1–2 short bullet senses only if needed; no H1/H2 headings)."
-    )
-    lang_rule = (
-        "Give the definition in clear English followed by a brief Simplified Chinese gloss in parentheses (e.g. 'to persuade gently (劝说，哄)'), and write nuance_note in concise Simplified Chinese if helpful."
-        if use_zh
-        else "Write definition_md and nuance_note in clear, concise learner-friendly English."
+        else "Format definition_md cleanly in Markdown starting with **part of speech** followed by 1 plain, clear explanation (add a second short bullet only if a second core meaning is essential and no context was given; no headings)."
     )
     system_instruction = (
-        "You are an expert English lexicographer writing personal vocabulary study cards for Glossbook.\n"
-        "Rules:\n"
-        "1. If a source context sentence is given, focus strictly on the sense of the word used in that context.\n"
-        f"2. {format_rule}\n"
-        f"3. {lang_rule}\n"
-        "4. example_sentence must be ONE natural, self-contained English sentence (10–22 words) that uses the exact target word or phrase naturally so it works in a fill-in-the-blank review quiz.\n"
-        "5. Keep nuance_note short (1 sentence max) or empty string if no register/collocation note is needed."
+        "You write English-to-English learner dictionary cards in the exact style of the "
+        "Longman Dictionary of Contemporary English (LDOCE) and Oxford Learner's Dictionary.\n"
+        "Strict rules:\n"
+        "1. SIMPLE DEFINING VOCABULARY ONLY: Explain the word using only everyday, common English words "
+        "(around the top 2,000–3,000 words an intermediate learner already knows). NEVER define a word with "
+        "hard, rare, or academic synonyms (for example, never define 'ephemeral' using 'transient' or 'fleeting', "
+        "never define 'laconic' using 'curt' or 'terse', and never use stiff dictionary language like "
+        "'characterized by', 'pertaining to', 'denoting', or 'phenomena').\n"
+        "2. CLEAR REAL-LIFE PHRASING: Explain what the word actually means in everyday life using natural "
+        "patterns like 'to ...', 'someone who ...', 'something that ...', or 'if you ..., you ...'. "
+        "Never reuse the target word or its root inside the definition.\n"
+        "3. PURE ENGLISH ONLY: Write definition_md, example_sentence, and nuance_note in simple English only "
+        "(no translations or non-English glosses).\n"
+        "4. CONTEXT FOCUS: If a source context sentence is given, explain ONLY the sense used in that context.\n"
+        f"5. {format_rule}\n"
+        "6. EXAMPLE SENTENCE: Write ONE natural, everyday English sentence (10–20 words, simple surrounding words) "
+        "that uses the exact target word or phrase so it works in a fill-in-the-blank quiz.\n"
+        "7. NUANCE NOTE: Optional 1 short plain-English note on common pattern or tone (e.g. 'Informal; often used as "
+        "\"hunker down for sth\"'), or empty string if nothing extra is needed.\n\n"
+        "Style examples (compact plain text):\n"
+        "- ephemeral -> definition_md: \"lasting for only a very short time\" | "
+        "example_sentence: \"Fame on social media is often ephemeral and fades in a few weeks.\" | "
+        "nuance_note: \"Formal; often used about fame, beauty, or trends.\"\n"
+        "- laconic -> definition_md: \"using very few words when you speak or write, often seeming slightly unfriendly or dry\" | "
+        "example_sentence: \"His laconic reply made it clear he did not want to talk.\" | "
+        "nuance_note: \"Formal; usually describes a person, answer, or writing style.\"\n"
+        "- hunker down -> definition_md: \"to stay in a safe, sheltered place until a difficult or dangerous time is over\" | "
+        "example_sentence: \"We decided to hunker down inside the cabin until the snowstorm passed.\" | "
+        "nuance_note: \"Informal; often used as 'hunker down for/in sth'.\""
     )
 
     prompt_lines = [f"Target English word/phrase: {clean_word}"]

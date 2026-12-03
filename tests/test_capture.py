@@ -512,7 +512,7 @@ async def test_extension_v11_summary_and_quick_search_preview(
     assert s["streak_days"] >= 1
     assert s["pending_inbox_count"] == 1
     assert s["ai_enabled"] is True
-    assert s["latest_extension_version"] == "1.1.0"
+    assert s["latest_extension_version"] == "1.2.0"
 
     # page-note includes ai_enabled + latest_extension_version
     pn_resp = await client.get(
@@ -520,7 +520,7 @@ async def test_extension_v11_summary_and_quick_search_preview(
     )
     assert pn_resp.status_code == 200
     assert pn_resp.json()["ai_enabled"] is True
-    assert pn_resp.json()["latest_extension_version"] == "1.1.0"
+    assert pn_resp.json()["latest_extension_version"] == "1.2.0"
 
     # quick-search without include_preview omits definition_preview/ipa
     qs_plain = await client.get("/api/v1/quick-search?q=ephem", headers=headers)

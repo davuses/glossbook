@@ -539,3 +539,164 @@ async def test_extension_v11_summary_and_quick_search_preview(
     assert "Lasting for a very short time." in item["definition_preview"]
     assert "**" not in item["definition_preview"]
 
+
+async def test_append_capture_usage_cloze_safe_dedup_and_isolation(
+    client, admin_user, configured_api_token
+):
+    import utils
+
+    headers = {"Authorization": f"Bearer {configured_api_token}"}
+
+    # 1. Empty example -> appends as "> quote" and becomes Cloze-quizzable
+    e_empty = database.db_add_entry(admin_user.id, "hunker down")
+    item_1 = (
+        await client.post(
+            "/api/v1/page-note/items",
+            json={
+                "url": "https://example.com/storm",
+                "title": "Storm",
+                "word": "hunker down",
+                "context": "We hunkered down in the cabin until the blizzard cleared.",
+            },
+            headers=headers,
+        )
+    ).json()["item"]
+
+    # Inbox shows "+ Add usage" for existing word with context
+    await _login(client)
+    inbox_resp = await client.get("/inbox")
+    assert inbox_resp.status_code == 200
+    assert "inbox-append-usage" in inbox_resp.text
+    assert f'data-entry-id="{e_empty}"' in inbox_resp.text
+
+    r1 = await client.post(
+        f"/api/v1/page-note/items/{item_1['id']}/append-usage",
+        json={"entry_id": e_empty},
+        headers=headers,
+    )
+    assert r1.status_code == 200
+    assert r1.json()["status"] == "appended"
+    saved_1 = database.db_get_entry_by_id(admin_user.id, e_empty)
+    assert saved_1.example == "> We hunkered down in the cabin until the blizzard cleared."
+    assert len(utils._example_sentences(saved_1.example)) == 1
+    assert any(c.entry_id == e_empty for c in utils.get_quiz_pool(admin_user.id))
+
+    # 2. Existing "> quote" entry -> appends "\n\n> quote" so BOTH sentences stay in Cloze
+    item_2 = (
+        await client.post(
+            "/api/v1/page-note/items",
+            json={
+                "url": "https://example.com/camp",
+                "title": "Camp",
+                "word": "hunker down",
+                "context": "> The hikers hunkered down beneath the ridge overnight.",
+            },
+            headers=headers,
+        )
+    ).json()["item"]
+    r2 = await client.post(
+        f"/api/v1/page-note/items/{item_2['id']}/append-usage",
+        json={"entry_id": e_empty},
+        headers=headers,
+    )
+    assert r2.status_code == 200
+    assert r2.json()["status"] == "appended"
+    saved_2 = database.db_get_entry_by_id(admin_user.id, e_empty)
+    assert "> >" not in saved_2.example
+    assert len(utils._example_sentences(saved_2.example)) == 2
+
+    # 3. Existing plain-paragraph entry -> appends plain paragraph so BOTH stay in Cloze
+    e_plain = database.db_add_entry(
+        admin_user.id,
+        "candor",
+        example_text="Her candor surprised the entire committee during the hearing.",
+    )
+    item_plain = (
+        await client.post(
+            "/api/v1/page-note/items",
+            json={
+                "url": "https://example.com/talk",
+                "title": "Talk",
+                "word": "candor",
+                "context": "Everyone appreciated his candor about the budget shortfall.",
+            },
+            headers=headers,
+        )
+    ).json()["item"]
+    r_plain = await client.post(
+        f"/api/v1/page-note/items/{item_plain['id']}/append-usage",
+        json={"entry_id": e_plain},
+        headers=headers,
+    )
+    assert r_plain.status_code == 200
+    saved_plain = database.db_get_entry_by_id(admin_user.id, e_plain)
+    assert ">" not in saved_plain.example
+    assert len(utils._example_sentences(saved_plain.example)) == 2
+
+    # 4. Dedup against Entry.text context clause -> already_present, no duplicate text
+    e_ctx = database.db_add_entry(
+        admin_user.id,
+        "Morning mist is ephemeral once the sun rises. - ephemeral",
+    )
+    item_dup = (
+        await client.post(
+            "/api/v1/page-note/items",
+            json={
+                "url": "https://example.com/mist",
+                "title": "Mist",
+                "word": "ephemeral",
+                "context": "Morning mist is ephemeral once the sun rises.",
+            },
+            headers=headers,
+        )
+    ).json()["item"]
+    r_dup = await client.post(
+        f"/api/v1/page-note/items/{item_dup['id']}/append-usage",
+        json={"entry_id": e_ctx},
+        headers=headers,
+    )
+    assert r_dup.status_code == 200
+    assert r_dup.json()["status"] == "already_present"
+    assert database.db_get_entry_by_id(admin_user.id, e_ctx).example is None
+
+    # 5. Re-calling on same promoted entry -> already_promoted; different entry -> 409
+    r_idem = await client.post(
+        f"/api/v1/page-note/items/{item_dup['id']}/append-usage",
+        json={"entry_id": e_ctx},
+        headers=headers,
+    )
+    assert r_idem.status_code == 200
+    assert r_idem.json()["status"] == "already_promoted"
+
+    r_conflict = await client.post(
+        f"/api/v1/page-note/items/{item_dup['id']}/append-usage",
+        json={"entry_id": e_plain},
+        headers=headers,
+    )
+    assert r_conflict.status_code == 409
+
+    # 6. Empty context -> 400; cross-user entry -> 404
+    item_no_ctx = (
+        await client.post(
+            "/api/v1/page-note/items",
+            json={"url": "https://example.com/bare", "title": "Bare", "word": "candor"},
+            headers=headers,
+        )
+    ).json()["item"]
+    r_empty = await client.post(
+        f"/api/v1/page-note/items/{item_no_ctx['id']}/append-usage",
+        json={"entry_id": e_plain},
+        headers=headers,
+    )
+    assert r_empty.status_code == 400
+
+    other = database.db_create_user("other-usage-user", "hash")
+    other_entry = database.db_add_entry(other.id, "candor")
+    r_idor = await client.post(
+        f"/api/v1/page-note/items/{item_no_ctx['id']}/append-usage",
+        json={"entry_id": other_entry},
+        headers=headers,
+    )
+    assert r_idor.status_code == 404
+
+

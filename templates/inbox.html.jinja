@@ -75,7 +75,8 @@
                 data-item-id="{{ item.id }}"
                 data-word="{{ item.word }}"
                 data-context="{{ item.context }}"
-                data-definition="{{ item.definition_text }}">
+                data-definition="{{ item.definition_text }}"
+                data-existing-entry-id="{{ existing_ids[0] if existing_ids else '' }}">
                 <div class="inbox-item-top">
                     <div class="inbox-item-head">
                         <strong class="inbox-item-word">{{ item.word }}</strong>
@@ -105,6 +106,9 @@
                     </div>
                     <div class="inbox-item-actions">
                         {% if not item.promoted_entry_id %}
+                        {% if existing_ids and item.context %}
+                        <button type="button" class="button button-primary button-sm inbox-append-usage" data-item-id="{{ item.id }}" data-entry-id="{{ existing_ids[0] }}">{{ t('inbox.append_usage') }}</button>
+                        {% endif %}
                         {% if ai_enabled %}
                         <button type="button" class="button button-ghost button-sm inbox-ai-draft">{{ t('ai.draft_btn') }}</button>
                         {% endif %}
@@ -270,7 +274,7 @@ document.addEventListener("DOMContentLoaded", function () {
         if (!li) return;
         li.classList.add("is-promoted");
         showItemError(itemId, "");
-        li.querySelectorAll(".inbox-promote-one, .inbox-edit-toggle, .inbox-lookup-toggle, .inbox-existing-badge").forEach((el) => el.remove());
+        li.querySelectorAll(".inbox-promote-one, .inbox-append-usage, .inbox-ai-draft, .inbox-edit-toggle, .inbox-lookup-toggle, .inbox-existing-badge").forEach((el) => el.remove());
         const editForm = li.querySelector(".inbox-edit-form");
         if (editForm) editForm.hidden = true;
         const lookupPanel = li.querySelector(".inbox-lookup-panel");
@@ -282,6 +286,82 @@ document.addEventListener("DOMContentLoaded", function () {
             link.href = "/entry/" + encodeURIComponent(entryId);
             link.textContent = uiText("inbox_added", null, "Added \u2192");
             head.appendChild(link);
+        }
+    }
+
+    function appendUsageForItem(itemId, entryId, triggerBtn) {
+        if (!itemId || !entryId) return;
+        if (triggerBtn) triggerBtn.disabled = true;
+        showItemError(itemId, "");
+        fetchJson("/api/v1/page-note/items/" + encodeURIComponent(itemId) + "/append-usage", {
+            method: "POST",
+            headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
+            body: JSON.stringify({ entry_id: Number(entryId) }),
+        })
+            .then((data) => {
+                const targetId = (data && data.entry_id) || entryId;
+                markItemPromoted(itemId, targetId);
+                syncInboxCounters();
+                const toastMsg =
+                    data && data.status === "already_present"
+                        ? uiText("inbox_usage_already_present", null, "Already saved in entry")
+                        : uiText("inbox_usage_appended_toast", null, "Added usage to entry");
+                showToast(toastMsg);
+                if (focusedItem && focusedItem.classList.contains("is-promoted")) {
+                    const items = getVisibleItems();
+                    const nextPending = items.find((el) => !el.classList.contains("is-promoted"));
+                    if (nextPending) setFocusedItem(nextPending);
+                }
+            })
+            .catch((err) => {
+                console.error(err);
+                showItemError(itemId, (err && err.message) || uiText("inbox_err_append_usage", null, "Could not add usage to entry."));
+                if (triggerBtn) triggerBtn.disabled = false;
+            });
+    }
+
+    function bindAppendUsageButton(btn) {
+        if (!btn || btn.dataset.boundAppend === "1") return;
+        btn.dataset.boundAppend = "1";
+        btn.addEventListener("click", () => {
+            appendUsageForItem(Number(btn.dataset.itemId), Number(btn.dataset.entryId), btn);
+        });
+    }
+
+    function syncExistingAndAppendControls(li, existingIds, contextText) {
+        if (!li || li.classList.contains("is-promoted")) return;
+        const ids = Array.isArray(existingIds) ? existingIds.filter(Boolean) : [];
+        li.dataset.existingEntryId = ids.length ? String(ids[0]) : "";
+        const head = li.querySelector(".inbox-item-head");
+        if (head) {
+            head.querySelectorAll(".inbox-existing-badge").forEach((el) => el.remove());
+            ids.forEach((eid, idx) => {
+                const a = document.createElement("a");
+                a.className = "inbox-existing-badge";
+                a.href = "/entry/" + encodeURIComponent(eid);
+                a.textContent =
+                    uiText("inbox_in_dict_badge", null, "In dictionary") +
+                    (ids.length > 1 ? " #" + (idx + 1) : "");
+                head.appendChild(a);
+            });
+        }
+        const actions = li.querySelector(".inbox-item-actions");
+        if (!actions) return;
+        let appendBtn = actions.querySelector(".inbox-append-usage");
+        const canAppend = ids.length > 0 && Boolean((contextText || "").trim());
+        if (canAppend) {
+            if (!appendBtn) {
+                appendBtn = document.createElement("button");
+                appendBtn.type = "button";
+                appendBtn.className = "button button-primary button-sm inbox-append-usage";
+                appendBtn.dataset.itemId = li.dataset.itemId || "";
+                appendBtn.textContent = uiText("inbox_append_usage", null, "+ Add usage");
+                actions.insertBefore(appendBtn, actions.firstElementChild);
+                bindAppendUsageButton(appendBtn);
+            }
+            appendBtn.dataset.entryId = String(ids[0]);
+        } else if (appendBtn) {
+            appendBtn.remove();
         }
     }
 
@@ -370,6 +450,8 @@ document.addEventListener("DOMContentLoaded", function () {
             playWordPronunciation(btn.dataset.word || "", btn);
         });
     });
+
+    document.querySelectorAll(".inbox-append-usage").forEach(bindAppendUsageButton);
 
     document.querySelectorAll(".inbox-promote-one").forEach((btn) => {
         btn.addEventListener("click", () => promoteIds([Number(btn.dataset.itemId)], btn));
@@ -504,10 +586,6 @@ document.addEventListener("DOMContentLoaded", function () {
                     if (defInput && draftText) {
                         defInput.value = draftText;
                     }
-                    // Never overwrite existing user-captured context; only seed when empty.
-                    if (ctxInput && !ctxInput.value.trim() && data.example_sentence && data.example_sentence.trim()) {
-                        ctxInput.value = data.example_sentence.trim();
-                    }
                     if (defInput) defInput.focus();
                     showToast(uiText("ai_draft_ready", null, "AI draft ready — review and save"));
                 })
@@ -546,8 +624,15 @@ document.addEventListener("DOMContentLoaded", function () {
                     definition_text: definitionText,
                 }),
             })
-                .then(() => {
-                    applyItemUpdateToDom(li, word, context, definitionText);
+                .then((data) => {
+                    const updated = (data && data.item) || null;
+                    const finalWord = updated ? updated.word : word;
+                    const finalCtx = updated ? updated.context : context;
+                    const finalDef = updated ? updated.definition_text : definitionText;
+                    applyItemUpdateToDom(li, finalWord, finalCtx, finalDef);
+                    if (updated && Array.isArray(updated.existing_entry_ids)) {
+                        syncExistingAndAppendControls(li, updated.existing_entry_ids, finalCtx);
+                    }
                     form.hidden = true;
                     if (submitBtn) submitBtn.disabled = false;
                     showToast(uiText("inbox_updated_toast", null, "Item updated"));

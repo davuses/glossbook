@@ -53,6 +53,7 @@ from auth import (
 )
 from database import (
     ENTRIES_PAGE_SIZE,
+    VALID_SRS_FILTERS,
     UserRecord,
     bootstrap_database,
     db_add_definition,
@@ -74,6 +75,7 @@ from database import (
     db_get_entries_page,
     db_get_entry_by_id,
     db_get_entry_by_text,
+    db_get_entry_mastery_badges,
     db_get_entry_page_number,
     db_get_primary_definitions_by_entry_ids,
     db_get_review_progress,
@@ -1043,6 +1045,23 @@ def review_page(
     )
 
 
+@protected_router.get("/story", response_class=HTMLResponse)
+def story_page(
+    request: Request,
+    current_user: UserRecord = Depends(require_user),
+):
+    entries_count = db_count_entries(current_user.id)
+    return templates.TemplateResponse(
+        request=request,
+        name="story.html.jinja",
+        context={
+            "entries_count": entries_count,
+            "ai_enabled": is_ai_configured(),
+        },
+        headers={"Cache-Control": "private, no-cache"},
+    )
+
+
 _VALID_ENTRY_SORTS = frozenset({"newest", "unvisited", "most_visited"})
 
 
@@ -1053,6 +1072,7 @@ def entries_page(
     show_definition: bool = Query(False),
     entries_only: bool = Query(False),
     needs_definition: bool = Query(False),
+    srs: str = Query(""),
     sort: str = Query("newest"),
     q: str = Query(""),
     page: int = Query(1, ge=1),
@@ -1060,6 +1080,8 @@ def entries_page(
 ):
     if sort not in _VALID_ENTRY_SORTS:
         sort = "newest"
+    if srs not in VALID_SRS_FILTERS:
+        srs = ""
     if needs_definition:
         entries_only = False
         show_definition = False
@@ -1076,6 +1098,7 @@ def entries_page(
         include_examples=show_example,
         needs_definition=needs_definition,
         search_definitions=show_definition,
+        srs=srs,
         sort=sort,
         page=page,
     )
@@ -1089,6 +1112,7 @@ def entries_page(
                 include_examples=show_example,
                 needs_definition=needs_definition,
                 search_definitions=show_definition,
+                srs=srs,
                 sort=sort,
                 page=page,
             )
@@ -1096,16 +1120,20 @@ def entries_page(
     is_xhr = request.headers.get("X-Requested-With") == "XMLHttpRequest"
     if is_xhr:
         undefined_count = 0
-    elif needs_definition and not q_stripped:
+    elif needs_definition and not q_stripped and not srs:
         undefined_count = total_count
     else:
         undefined_count = db_count_undefined_entries(current_user.id)
 
+    page_entry_ids = [entry.id for entry in entries]
     definitions_by_id = (
-        db_get_primary_definitions_by_entry_ids(
-            current_user.id, [entry.id for entry in entries]
-        )
+        db_get_primary_definitions_by_entry_ids(current_user.id, page_entry_ids)
         if show_definition and entries
+        else {}
+    )
+    mastery_by_id = (
+        db_get_entry_mastery_badges(current_user.id, page_entry_ids)
+        if entries
         else {}
     )
 
@@ -1151,6 +1179,7 @@ def entries_page(
                 raw_word=raw_word,
                 example_preview=example_preview,
                 example_is_long=example_is_long,
+                mastery_status=mastery_by_id.get(entry.id, ""),
             )
         )
 
@@ -1164,6 +1193,7 @@ def entries_page(
         "undefined_count": undefined_count,
         "review_bookmark_entry_id": review_bookmark_entry_id,
         "search_query": q,
+        "srs": srs,
         "sort": sort,
         "page": page,
         "total_pages": total_pages,
@@ -1181,6 +1211,7 @@ def entries_page(
                 "count": total_count,
                 "matching": bool(q_stripped),
                 "query": q_stripped,
+                "srs": srs,
                 "results_html": results_html,
             },
             headers={"Cache-Control": "no-store"},

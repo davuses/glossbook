@@ -174,7 +174,6 @@ async def test_ai_define_endpoint_and_rate_limit(
     calls: list[dict] = []
     fake_json = (
         '{"part_of_speech":"adjective","definition_md":"Lasting for a very short time.",'
-        '"example_sentence":"Morning mist is ephemeral once the sun rises.",'
         '"nuance_note":"Often used in formal or literary prose."}'
     )
     monkeypatch.setattr(
@@ -198,7 +197,8 @@ async def test_ai_define_endpoint_and_rate_limit(
     assert resp.headers.get("cache-control") == "no-store"
     data = resp.json()
     assert data["part_of_speech"] == "adjective"
-    assert "ephemeral" in data["example_sentence"].lower()
+    assert data["example_sentence"] == ""
+    assert "example_sentence" not in calls[0]["response_format"]["schema"]["properties"]
     assert calls[0]["store"] is False
 
     # Rate limit triggers 429 cleanly
@@ -233,3 +233,120 @@ async def test_ai_define_endpoint_and_rate_limit(
         headers={"X-CSRF-Token": csrf},
     )
     assert upstream_429.status_code == 429
+
+
+@pytest.mark.anyio
+async def test_ai_story_page_tokenization_and_ephemeral_contract(
+    client, admin_user, monkeypatch
+):
+    import utils
+
+    csrf = await _login_and_csrf(client)
+    capture._ai_rate_limiter.clear()
+    monkeypatch.delenv("DICTIONARY_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(ai_service, "load_ai_config", lambda *a, **k: {})
+
+    # Disabled AI: /story shows calm disabled message, POST returns 503
+    disabled_page = await client.get("/story")
+    assert disabled_page.status_code == 200
+    assert "not configured" in disabled_page.text.lower()
+    disabled_api = await client.post(
+        "/api/v1/ai/story",
+        json={"count": 5},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert disabled_api.status_code == 503
+
+    # Configure AI, but < 2 entries -> 400
+    monkeypatch.setenv("DICTIONARY_GEMINI_API_KEY", "test-gemini-key")
+    e1 = database.db_add_entry(
+        admin_user.id,
+        "take",
+        definition_text="To carry or move something.",
+    )
+    too_few = await client.post(
+        "/api/v1/ai/story",
+        json={"count": 5},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert too_few.status_code == 400
+
+    # Add overlapping phrase + duplicate headword to verify deduplication & longest-match tokenization
+    e2 = database.db_add_entry(
+        admin_user.id,
+        "take off",
+        definition_text="To suddenly become successful or leave the ground.",
+    )
+    database.db_add_entry(
+        admin_user.id,
+        "second sense - take",
+        definition_text="Duplicate headword sense.",
+    )
+    e3 = database.db_add_entry(
+        admin_user.id,
+        "ephemeral",
+        definition_text="Lasting for only a very short time.",
+    )
+    # Mark e3 as due so it gets prioritized
+    database.db_grade_review_card(admin_user.id, e3, "meaning", "again")
+    with database.Session(database.engine) as session:
+        rs = session.get(database.ReviewState, (e3, "meaning"))
+        assert rs is not None
+        rs.due_at = int(database.time.time()) - 60
+        session.commit()
+
+    picked = utils.pick_story_words(admin_user.id, count=5)
+    picked_words_lower = [w.word.lower() for w in picked]
+    assert len(picked_words_lower) == len(set(picked_words_lower))
+    assert picked[0].entry_id == e3
+    assert picked[0].reason == "due"
+
+    # Overlapping match test: "took off" must match "take off" (e2), not "take" (e1)
+    tokens, used_ids = utils.tokenize_story_paragraphs(
+        ["The little cafe took off quickly, though the early fame felt ephemeral."],
+        picked,
+    )
+    word_tokens = [tok for tok in tokens[0] if tok["type"] == "word"]
+    assert word_tokens[0]["text"] == "took off"
+    assert word_tokens[0]["entry_id"] == e2
+    assert word_tokens[1]["text"] == "ephemeral"
+    assert word_tokens[1]["entry_id"] == e3
+    assert e2 in used_ids and e3 in used_ids and e1 not in used_ids
+
+    # Full POST /api/v1/ai/story with mocked Gemini
+    calls: list[dict] = []
+    fake_story_json = (
+        '{"title":"A Busy Autumn Morning",'
+        '"paragraphs":["The little cafe took off overnight, though its early buzz felt ephemeral."]}'
+    )
+    monkeypatch.setattr(
+        ai_service, "_get_client", lambda key: _make_fake_client(fake_story_json, calls)
+    )
+
+    story_page = await client.get("/story")
+    assert story_page.status_code == 200
+    assert "story-generate-btn" in story_page.text
+    assert "never added to your saved examples" in story_page.text.lower()
+
+    resp = await client.post(
+        "/api/v1/ai/story",
+        json={"count": 5, "exclude_ids": []},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    data = resp.json()
+    assert data["title"] == "A Busy Autumn Morning"
+    assert len(data["paragraphs"]) == 1
+    assert any(
+        tok.get("type") == "word" and tok.get("entry_id") == e2
+        for tok in data["paragraphs"][0]
+    )
+    assert calls[0]["store"] is False
+
+    # Ephemeral invariant: Entry.example must remain completely untouched
+    assert database.db_get_entry_by_id(admin_user.id, e1).example is None
+    assert database.db_get_entry_by_id(admin_user.id, e2).example is None
+    assert database.db_get_entry_by_id(admin_user.id, e3).example is None
+

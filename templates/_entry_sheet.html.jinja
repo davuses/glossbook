@@ -172,11 +172,11 @@
                 <a class="button button-ghost button-sm" href="/edit_example/{{ entry_id }}">{{ t('entry.full_editor') }}</a>
             </div>
         </div>
-        <div id="example-div" class="markdown-body">{{ example_html | safe }}</div>
+        <div id="example-div" class="markdown-body">{% if example_exists %}{{ example_html | safe }}{% else %}<p class="example-empty-cue">{{ t('entry.example_empty_cue') }}</p>{% endif %}</div>
         <form class="entry-inline-form form-page" id="inline-example-form" hidden>
             <div class="form-field">
                 <label for="inline-example-textarea">{{ t('entry.example') }} <span class="field-hint">{{ t('form.md_hint') }}</span></label>
-                <textarea id="inline-example-textarea" name="example_text" rows="6"></textarea>
+                <textarea id="inline-example-textarea" name="example_text" rows="6" placeholder="{{ t('form.example_placeholder') }}"></textarea>
             </div>
             <div class="form-actions">
                 <button type="submit" class="button button-primary">{{ t('form.save_changes') }}</button>

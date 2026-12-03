@@ -469,9 +469,33 @@ async function captureTabAndStore(tab, fallbackSelection = "") {
   } catch (err) {
     console.warn("Could not read page capture:", err);
   }
-  await chrome.storage.session.set({
-    pendingCapture: Object.assign({}, captured, { capturedAt: Date.now() }),
-  });
+  try {
+    await chrome.storage.session.set({
+      pendingCapture: Object.assign({}, captured, {
+        windowId: tab.windowId,
+        capturedAt: Date.now(),
+      }),
+    });
+  } catch (err) {
+    console.warn("Could not store pending capture:", err);
+  }
+}
+
+async function resolveTargetTab(message) {
+  if (typeof message.tabId === "number") {
+    try {
+      const tab = await chrome.tabs.get(message.tabId);
+      if (tab && tab.id) return tab;
+    } catch {
+      // Fall through to window-scoped active tab query if tabId is stale.
+    }
+  }
+  const query =
+    typeof message.windowId === "number"
+      ? { active: true, windowId: message.windowId }
+      : { active: true, currentWindow: true };
+  const [tab] = await chrome.tabs.query(query);
+  return tab || null;
 }
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -495,52 +519,57 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
 
   if (message.type === "syncBadge") {
-    applyDueBadge(message.dueCount).then(() => sendResponse({ ok: true }));
+    (async () => {
+      try {
+        await applyDueBadge(message.dueCount);
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
     return true;
   }
 
   if (message.type === "grabFromActiveTab") {
-    chrome.tabs
-      .query({ active: true, currentWindow: true })
-      .then(async ([tab]) => {
+    (async () => {
+      try {
+        const tab = await resolveTargetTab(message);
         if (!tab || !tab.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
           sendResponse({ ok: false, error: "Active tab is not an HTTP(S) page." });
           return;
         }
-        try {
-          const results = await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            func: extractPageCapture,
-            args: [message.hintWord || ""],
-          });
-          const data = results && results[0] && results[0].result;
-          sendResponse({ ok: true, data });
-        } catch (err) {
-          sendResponse({ ok: false, error: String(err) });
-        }
-      });
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: extractPageCapture,
+          args: [message.hintWord || ""],
+        });
+        const data = results && results[0] && results[0].result;
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
     return true;
   }
 
   if (message.type === "seekYouTube") {
-    chrome.tabs
-      .query({ active: true, currentWindow: true })
-      .then(async ([tab]) => {
+    (async () => {
+      try {
+        const tab = await resolveTargetTab(message);
         if (!tab || !tab.id) {
           sendResponse({ ok: false });
           return;
         }
-        try {
-          const results = await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            func: seekYouTubeVideo,
-            args: [message.seconds],
-          });
-          sendResponse({ ok: Boolean(results && results[0] && results[0].result) });
-        } catch (_err) {
-          sendResponse({ ok: false });
-        }
-      });
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: seekYouTubeVideo,
+          args: [message.seconds],
+        });
+        sendResponse({ ok: Boolean(results && results[0] && results[0].result) });
+      } catch {
+        sendResponse({ ok: false });
+      }
+    })();
     return true;
   }
 

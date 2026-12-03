@@ -104,6 +104,24 @@ class PronunciationGradeResult(BaseModel):
     )
 
 
+class _DraftDefinitionSchema(BaseModel):
+    part_of_speech: str = Field(
+        default="",
+        max_length=40,
+        description="Part of speech, e.g. 'noun', 'verb', 'adjective', 'phrasal verb', 'idiom'.",
+    )
+    definition_md: str = Field(
+        min_length=1,
+        max_length=1200,
+        description="Concise learner-friendly plain-English definition tailored to any supplied context.",
+    )
+    nuance_note: str = Field(
+        default="",
+        max_length=300,
+        description="Optional short usage, collocation, or register note (empty string if unnecessary).",
+    )
+
+
 class DraftDefinitionResult(BaseModel):
     part_of_speech: str = Field(
         default="",
@@ -118,12 +136,25 @@ class DraftDefinitionResult(BaseModel):
     example_sentence: str = Field(
         default="",
         max_length=400,
-        description="One natural English example sentence containing the target word or phrase.",
+        description="Deprecated wire-compatibility field; always empty so saved examples stay real reading quotes.",
     )
     nuance_note: str = Field(
         default="",
         max_length=300,
         description="Optional short usage, collocation, or register note (empty string if unnecessary).",
+    )
+
+
+class ContextStoryResult(BaseModel):
+    title: str = Field(
+        min_length=1,
+        max_length=100,
+        description="Short, natural plain-English title for the reading passage.",
+    )
+    paragraphs: list[str] = Field(
+        min_length=1,
+        max_length=2,
+        description="1 or 2 short natural plain-English paragraphs weaving in all target words.",
     )
 
 
@@ -317,7 +348,7 @@ def draft_definition(
     api_key: str | None = None,
     model: str | None = None,
 ) -> DraftDefinitionResult:
-    """Draft a Longman/Oxford Learner-style plain-English definition + cloze-ready example."""
+    """Draft a Longman/Oxford Learner-style plain-English definition (no synthetic examples)."""
     clean_word = " ".join((word or "").split())
     if not clean_word or len(clean_word) > 120:
         raise AIValidationError("Word must be 1–120 characters.")
@@ -333,7 +364,7 @@ def draft_definition(
         else "Format definition_md cleanly in Markdown starting with **part of speech** followed by 1 plain, clear explanation (add a second short bullet only if a second core meaning is essential and no context was given; no headings)."
     )
     system_instruction = (
-        "You write English-to-English learner dictionary cards in the exact style of the "
+        "You write English-to-English learner dictionary definitions in the exact style of the "
         "Longman Dictionary of Contemporary English (LDOCE) and Oxford Learner's Dictionary.\n"
         "Strict rules:\n"
         "1. SIMPLE DEFINING VOCABULARY ONLY: Explain the word using only everyday, common English words "
@@ -344,30 +375,25 @@ def draft_definition(
         "2. CLEAR REAL-LIFE PHRASING: Explain what the word actually means in everyday life using natural "
         "patterns like 'to ...', 'someone who ...', 'something that ...', or 'if you ..., you ...'. "
         "Never reuse the target word or its root inside the definition.\n"
-        "3. PURE ENGLISH ONLY: Write definition_md, example_sentence, and nuance_note in simple English only "
+        "3. PURE ENGLISH ONLY: Write definition_md and nuance_note in simple English only "
         "(no translations or non-English glosses).\n"
         "4. CONTEXT FOCUS: If a source context sentence is given, explain ONLY the sense used in that context.\n"
         f"5. {format_rule}\n"
-        "6. EXAMPLE SENTENCE: Write ONE natural, everyday English sentence (10–20 words, simple surrounding words) "
-        "that uses the exact target word or phrase so it works in a fill-in-the-blank quiz.\n"
-        "7. NUANCE NOTE: Optional 1 short plain-English note on common pattern or tone (e.g. 'Informal; often used as "
+        "6. NUANCE NOTE: Optional 1 short plain-English note on common pattern or tone (e.g. 'Informal; often used as "
         "\"hunker down for sth\"'), or empty string if nothing extra is needed.\n\n"
         "Style examples (compact plain text):\n"
         "- ephemeral -> definition_md: \"lasting for only a very short time\" | "
-        "example_sentence: \"Fame on social media is often ephemeral and fades in a few weeks.\" | "
         "nuance_note: \"Formal; often used about fame, beauty, or trends.\"\n"
         "- laconic -> definition_md: \"using very few words when you speak or write, often seeming slightly unfriendly or dry\" | "
-        "example_sentence: \"His laconic reply made it clear he did not want to talk.\" | "
         "nuance_note: \"Formal; usually describes a person, answer, or writing style.\"\n"
         "- hunker down -> definition_md: \"to stay in a safe, sheltered place until a difficult or dangerous time is over\" | "
-        "example_sentence: \"We decided to hunker down inside the cabin until the snowstorm passed.\" | "
         "nuance_note: \"Informal; often used as 'hunker down for/in sth'.\""
     )
 
     prompt_lines = [f"Target English word/phrase: {clean_word}"]
     if clean_context:
         prompt_lines.append(f"Source context: {clean_context}")
-    prompt_lines.append("Draft a vocabulary card definition and example sentence.")
+    prompt_lines.append("Draft a plain-English learner definition.")
 
     try:
         interaction = client.interactions.create(
@@ -377,7 +403,7 @@ def draft_definition(
             response_format={
                 "type": "text",
                 "mime_type": "application/json",
-                "schema": DraftDefinitionResult.model_json_schema(),
+                "schema": _DraftDefinitionSchema.model_json_schema(),
             },
             store=False,
             timeout=AI_REQUEST_TIMEOUT_SECONDS,
@@ -395,7 +421,94 @@ def draft_definition(
         raise AIUpstreamError("AI returned an empty definition response.")
 
     try:
-        return DraftDefinitionResult.model_validate_json(raw_text)
+        parsed = _DraftDefinitionSchema.model_validate_json(raw_text)
     except ValidationError as exc:
         logger.warning("Invalid JSON from Gemini draft definition: %s", exc)
         raise AIUpstreamError("AI returned an unreadable definition response.") from exc
+
+    return DraftDefinitionResult(
+        part_of_speech=parsed.part_of_speech,
+        definition_md=parsed.definition_md,
+        example_sentence="",
+        nuance_note=parsed.nuance_note,
+    )
+
+
+def generate_context_story(
+    *,
+    words: list[dict[str, str]],
+    api_key: str | None = None,
+    model: str | None = None,
+) -> ContextStoryResult:
+    """Generate an ephemeral 1-2 paragraph plain-English reading passage
+    weaving together the supplied vocabulary words (store=False, never saved)."""
+    cleaned_words: list[tuple[str, str]] = []
+    for item in words:
+        w = " ".join((item.get("word") or "").split())[:80]
+        d = " ".join((item.get("definition") or "").split())[:220]
+        if w:
+            cleaned_words.append((w, d))
+    if len(cleaned_words) < 2:
+        raise AIValidationError("At least 2 words are required for a context story.")
+
+    resolved_key, resolved_model = _resolve_credentials(api_key=api_key, model=model)
+    client = _get_client(resolved_key)
+
+    system_instruction = (
+        "You write short, engaging, natural English reading passages for intermediate-to-advanced "
+        "English learners to practice recognizing their own vocabulary in context.\n"
+        "Strict rules:\n"
+        "1. PLAIN SURROUNDING ENGLISH: Write all surrounding prose using clear, everyday English "
+        "(Longman/Oxford defining vocabulary level) so the learner can focus on the target words.\n"
+        "2. NATURAL STORY: Write 1 or 2 cohesive, realistic paragraphs (100–170 words total) about an "
+        "everyday situation, conversation, or short anecdote. Never sound like a textbook drill or forced list.\n"
+        "3. USE EVERY TARGET WORD ACCURATELY: Use every target word or phrase naturally in the exact sense "
+        "described by its gloss (if provided). Use either the exact base form or a simple plural / past / -ing "
+        "inflection so it is easy to spot — do NOT turn a target word into a distant derived form (e.g., use "
+        "'ephemeral', not 'ephemerally').\n"
+        "4. PLAIN TEXT ONLY: Never use Markdown formatting, asterisks, quotes, or brackets to highlight the target words.\n"
+        "5. TITLE: Write a short, natural headline (3–7 words) without reusing the target words."
+    )
+
+    word_lines = []
+    for w, d in cleaned_words:
+        if d:
+            word_lines.append(f"- {w}: {d}")
+        else:
+            word_lines.append(f"- {w}")
+    prompt = (
+        "Target vocabulary words to weave naturally into the passage:\n"
+        + "\n".join(word_lines)
+        + "\n\nWrite the short reading passage."
+    )
+
+    try:
+        interaction = client.interactions.create(
+            model=resolved_model,
+            system_instruction=system_instruction,
+            input=prompt,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": ContextStoryResult.model_json_schema(),
+            },
+            store=False,
+            timeout=AI_REQUEST_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning("Gemini context story failed: %s", type(exc).__name__)
+        if _is_upstream_rate_limit(exc):
+            raise AIRateLimitError(
+                "Gemini API rate limit reached — please try again later."
+            ) from exc
+        raise AIUpstreamError("Reading passage generation temporarily unavailable.") from exc
+
+    raw_text = getattr(interaction, "output_text", None)
+    if not raw_text:
+        raise AIUpstreamError("AI returned an empty reading passage.")
+
+    try:
+        return ContextStoryResult.model_validate_json(raw_text)
+    except ValidationError as exc:
+        logger.warning("Invalid JSON from Gemini context story: %s", exc)
+        raise AIUpstreamError("AI returned an unreadable reading passage.") from exc

@@ -680,5 +680,67 @@ async def test_today_desk_quiz_card_includes_progressive_hints(client, admin_use
     assert payload["meaning_hint"] == "Clear and easy to understand."
 
 
+@pytest.mark.anyio
+async def test_study_stats_heatmap_per_mode_and_encoded_tz_cookie(client, admin_user):
+    await _login(client)
+    e1 = database.db_add_entry(
+        admin_user.id,
+        "Morning mist is ephemeral. - ephemeral",
+        definition_text="Lasting for only a very short time.",
+        example_text="> Morning mist is ephemeral once the sun rises.",
+    )
+    e2 = database.db_add_entry(
+        admin_user.id,
+        "laconic",
+        definition_text="Using very few words.",
+    )
+    utils.invalidate_quiz_pool_cache(admin_user.id)
+
+    now = int(database.time.time())
+    # Grade cloze (again then good on same day -> 1 distinct card, 50% accuracy)
+    database.db_grade_review_card(admin_user.id, e1, "cloze", "again", now=now - 120)
+    database.db_grade_review_card(admin_user.id, e1, "cloze", "good", now=now - 60)
+    # Grade listen (again -> due in 10 min, force overdue)
+    database.db_grade_review_card(admin_user.id, e2, "listen", "again", now=now - 1000)
+
+    # URL-encoded glossbook_tz cookie must decode cleanly (never silently fall back to UTC)
+    client.cookies.set("glossbook_tz", "America%2FLos_Angeles")
+    resp = await client.get("/api/v1/study-stats")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    data = resp.json()
+
+    assert data["weeks"] == 12
+    assert len(data["days"]) >= 78 and len(data["days"]) <= 84
+    assert data["days"][0]["weekday"] == 0  # Monday-aligned
+    assert data["active_days"] >= 1
+    assert data["total_cards"] == 2  # (e1, cloze) + (e2, listen) distinct cards
+
+    cloze = data["modes"]["cloze"]
+    assert cloze["studied"] == 1
+    assert cloze["reviews"] == 2
+    assert cloze["good"] == 1
+    assert cloze["again"] == 1
+    assert cloze["accuracy_pct"] == 50
+    assert cloze["due"] == utils.count_due_reviews(admin_user.id, mode="cloze")
+
+    listen = data["modes"]["listen"]
+    assert listen["studied"] == 1
+    assert listen["due"] == 1
+    assert listen["due"] == utils.count_due_reviews(admin_user.id, mode="listen")
+    assert listen["accuracy_pct"] == 0
+
+    meaning = data["modes"]["meaning"]
+    assert meaning["studied"] == 0
+    assert meaning["accuracy_pct"] is None
+
+    # Today Desk renders the study stats trigger button and dialog
+    root_resp = await client.get("/")
+    assert root_resp.status_code == 200
+    assert 'id="open-study-stats"' in root_resp.text
+    assert 'id="study-stats-dialog"' in root_resp.text
+
+
+
 
 

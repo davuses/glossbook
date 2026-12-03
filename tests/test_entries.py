@@ -289,3 +289,158 @@ async def test_needs_definition_filter_tab_search_and_index(client, admin_user):
     empty_search = await client.get("/entries?needs_definition=true&q=nonexistent")
     assert empty_search.status_code == 200
     assert "No matching entries for" in empty_search.text
+
+
+async def test_entries_srs_filters_mastery_badges_and_example_empty_cue(
+    client, admin_user
+):
+    from fsrs import State as FsrsState
+
+    now = int(database.time.time())
+    e_unstudied = database.db_add_entry(admin_user.id, "unstudied_word")
+    e_due_lapse_high = database.db_add_entry(
+        admin_user.id, "struggle_high", definition_text="Often missed."
+    )
+    e_due_lapse_low = database.db_add_entry(
+        admin_user.id, "struggle_low", definition_text="Missed once."
+    )
+    e_partial_mastered = database.db_add_entry(
+        admin_user.id, "partial_mastered", definition_text="Mastered in one mode only."
+    )
+    e_fully_mastered = database.db_add_entry(
+        admin_user.id,
+        "fully_mastered",
+        definition_text="Mastered across all studied modes.",
+        example_text="> A real quote containing fully_mastered.",
+    )
+
+    with database.Session(database.engine) as session:
+        session.add_all(
+            [
+                database.ReviewState(
+                    entry_id=e_due_lapse_high,
+                    mode="cloze",
+                    user_id=admin_user.id,
+                    state=int(FsrsState.Relearning.value),
+                    stability=1.5,
+                    difficulty=7.0,
+                    reps=2,
+                    lapses=5,
+                    due_at=now - 120,
+                    last_review_at=now - 3600,
+                ),
+                database.ReviewState(
+                    entry_id=e_due_lapse_low,
+                    mode="meaning",
+                    user_id=admin_user.id,
+                    state=int(FsrsState.Review.value),
+                    stability=5.0,
+                    difficulty=5.0,
+                    reps=3,
+                    lapses=1,
+                    due_at=now + 86400,
+                    last_review_at=now - 3600,
+                ),
+                # Partial mastered: mastered in meaning, still learning in cloze
+                database.ReviewState(
+                    entry_id=e_partial_mastered,
+                    mode="meaning",
+                    user_id=admin_user.id,
+                    state=int(FsrsState.Review.value),
+                    stability=35.0,
+                    difficulty=4.0,
+                    reps=6,
+                    lapses=0,
+                    due_at=now + 86400 * 20,
+                    last_review_at=now - 3600,
+                ),
+                database.ReviewState(
+                    entry_id=e_partial_mastered,
+                    mode="cloze",
+                    user_id=admin_user.id,
+                    state=int(FsrsState.Review.value),
+                    stability=4.0,
+                    difficulty=5.0,
+                    reps=1,
+                    lapses=0,
+                    due_at=now + 86400 * 3,
+                    last_review_at=now - 3600,
+                ),
+                # Fully mastered across both studied modes
+                database.ReviewState(
+                    entry_id=e_fully_mastered,
+                    mode="meaning",
+                    user_id=admin_user.id,
+                    state=int(FsrsState.Review.value),
+                    stability=40.0,
+                    difficulty=3.5,
+                    reps=8,
+                    lapses=0,
+                    due_at=now + 86400 * 30,
+                    last_review_at=now - 3600,
+                ),
+                database.ReviewState(
+                    entry_id=e_fully_mastered,
+                    mode="listen",
+                    user_id=admin_user.id,
+                    state=int(FsrsState.Review.value),
+                    stability=25.0,
+                    difficulty=4.0,
+                    reps=5,
+                    lapses=0,
+                    due_at=now + 86400 * 15,
+                    last_review_at=now - 3600,
+                ),
+            ]
+        )
+        session.commit()
+
+    badges = database.db_get_entry_mastery_badges(
+        admin_user.id,
+        [e_unstudied, e_due_lapse_high, e_due_lapse_low, e_partial_mastered, e_fully_mastered],
+        now=now,
+    )
+    assert e_unstudied not in badges
+    assert badges[e_due_lapse_high] == "due"
+    assert badges[e_due_lapse_low] == "learning"
+    assert badges[e_partial_mastered] == "learning"
+    assert badges[e_fully_mastered] == "mastered"
+
+    await _login(client)
+
+    # srs=due
+    due_resp = await client.get("/entries?srs=due")
+    assert due_resp.status_code == 200
+    assert "struggle_high" in due_resp.text
+    assert "fully_mastered" not in due_resp.text
+    assert "mastery-dot--due" in due_resp.text
+
+    # srs=struggling orders highest lapses first
+    strug_resp = await client.get("/entries?srs=struggling")
+    assert strug_resp.status_code == 200
+    assert "struggle_high" in strug_resp.text
+    assert "struggle_low" in strug_resp.text
+    assert "fully_mastered" not in strug_resp.text
+    assert strug_resp.text.index("struggle_high") < strug_resp.text.index("struggle_low")
+
+    # srs=mastered includes ONLY fully mastered (excludes partial_mastered)
+    mast_resp = await client.get("/entries?srs=mastered")
+    assert mast_resp.status_code == 200
+    assert "fully_mastered" in mast_resp.text
+    assert "partial_mastered" not in mast_resp.text
+    assert "mastery-dot--mastered" in mast_resp.text
+
+    # needs_definition=true&srs=due must NOT corrupt undefined_count badge (e_unstudied is undefined)
+    combo_resp = await client.get("/entries?needs_definition=true&srs=due")
+    assert combo_resp.status_code == 200
+    assert 'id="undefined-count-badge" data-count="1"> (1)</span>' in combo_resp.text
+    assert "No entries are currently due for review." in combo_resp.text
+
+    # Empty example sheet shows calm archival cue; populated example sheet does not
+    empty_sheet = await client.get(f"/entry/{e_unstudied}")
+    assert empty_sheet.status_code == 200
+    assert "example-empty-cue" in empty_sheet.text
+    full_sheet = await client.get(f"/entry/{e_fully_mastered}")
+    assert full_sheet.status_code == 200
+    assert "example-empty-cue" not in full_sheet.text
+

@@ -31,7 +31,7 @@
     </div>
     <div class="form-field">
         <label for="example_text">{{ t('form.example_label') }} <span class="field-hint">{{ t('form.md_hint') }}</span></label>
-        <textarea id="example_text" name="example_text" rows="4">{{ example_text }}</textarea>
+        <textarea id="example_text" name="example_text" rows="4" placeholder="{{ t('form.example_placeholder') }}">{{ example_text }}</textarea>
     </div>
     <div class="form-actions">
         <input type="submit" value="{{ t('form.save_entry') }}">
@@ -50,7 +50,6 @@ document.addEventListener("DOMContentLoaded", function () {
         const wordEl = document.getElementById("word");
         const ctxEl = document.getElementById("context");
         const defEl = document.getElementById("definition_text");
-        const exEl = document.getElementById("example_text");
         const word = wordEl ? wordEl.value.trim() : "";
         if (!word) {
             if (wordEl) wordEl.focus();
@@ -72,9 +71,6 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
                 if (defEl && draftDef) {
                     defEl.value = draftDef;
-                }
-                if (exEl && !exEl.value.trim() && data.example_sentence && data.example_sentence.trim()) {
-                    exEl.value = data.example_sentence.trim();
                 }
                 showToast(uiText("ai_draft_ready", null, "AI draft ready — review and save"));
             })

@@ -9,13 +9,14 @@
 {% macro view_qs(extra) -%}
 {%- set parts = [] -%}
 {%- if search_query %}{% set _ = parts.append('q=' ~ (search_query | urlencode)) %}{% endif -%}
+{%- if srs %}{% set _ = parts.append('srs=' ~ (srs | urlencode)) %}{% endif -%}
 {%- if sort and sort != 'newest' %}{% set _ = parts.append('sort=' ~ (sort | urlencode)) %}{% endif -%}
 {%- if parts %}{{ extra }}{{ parts | join('&') }}{% endif -%}
 {%- endmacro %}
 
 {% if not entry_displays %}
 <p class="entries-empty">
-    {% if search_query %}{{ t('entries.empty_search', q=search_query) }}{% elif needs_definition %}{{ t('entries.empty_needs_def') }}{% else %}{{ t('entries.empty_all') }}{% endif %}
+    {% if search_query %}{{ t('entries.empty_search', q=search_query) }}{% elif srs %}{{ t('entries.empty_srs_' ~ srs) }}{% elif needs_definition %}{{ t('entries.empty_needs_def') }}{% else %}{{ t('entries.empty_all') }}{% endif %}
 </p>
 {% else %}
 {% set table_variant = "only" if entries_only else ("definitions" if show_definition else ("examples" if show_example else "default")) %}

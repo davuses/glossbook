@@ -2,6 +2,7 @@ import getpass
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 import time
 from argparse import ArgumentParser
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 VALID_REVIEW_MODES = frozenset({"cloze", "meaning", "listen"})
+VALID_SRS_FILTERS = frozenset({"", "due", "struggling", "mastered"})
 MASTERED_STABILITY_DAYS = 21.0
 _FSRS_RELEARNING_STEP_SECONDS = 600
 _FSRS_SCHEDULER = FsrsScheduler(
@@ -1312,11 +1314,15 @@ def db_get_entries_page(
     include_examples: bool = False,
     needs_definition: bool = False,
     search_definitions: bool = False,
+    srs: str = "",
     sort: str = "newest",
     page: int = 1,
     page_size: int = ENTRIES_PAGE_SIZE,
+    now: int | None = None,
 ) -> tuple[list[EntrySummary], int]:
     """Return (entries for this page, total matching count)."""
+    clean_srs = srs if srs in VALID_SRS_FILTERS else ""
+    current_time = int(time.time()) if now is None else int(now)
     with Session(engine) as session:
         columns = [Entry.id, Entry.text, Entry.visit_count]
         if include_examples:
@@ -1328,6 +1334,36 @@ def db_get_entries_page(
         if needs_definition:
             base_query = base_query.filter(
                 ~exists().where(Definition.question_id == Entry.id)
+            )
+
+        if clean_srs == "due":
+            due_subq = select(ReviewState.entry_id).where(
+                ReviewState.user_id == user_id,
+                ReviewState.due_at <= current_time,
+            )
+            base_query = base_query.filter(Entry.id.in_(due_subq))
+        elif clean_srs == "struggling":
+            struggling_subq = select(ReviewState.entry_id).where(
+                ReviewState.user_id == user_id,
+                ReviewState.lapses > 0,
+            )
+            base_query = base_query.filter(Entry.id.in_(struggling_subq))
+        elif clean_srs == "mastered":
+            studied_subq = select(ReviewState.entry_id).where(
+                ReviewState.user_id == user_id,
+            )
+            unmastered_exists = exists().where(
+                ReviewState.user_id == user_id,
+                ReviewState.entry_id == Entry.id,
+                or_(
+                    ReviewState.state != int(FsrsState.Review.value),
+                    ReviewState.stability.is_(None),
+                    ReviewState.stability < MASTERED_STABILITY_DAYS,
+                ),
+            )
+            base_query = base_query.filter(
+                Entry.id.in_(studied_subq),
+                ~unmastered_exists,
             )
 
         query = query.strip()
@@ -1358,6 +1394,17 @@ def db_get_entries_page(
             order_clauses = (func.coalesce(Entry.visit_count, 0).asc(), Entry.id.desc())
         elif sort == "most_visited":
             order_clauses = (func.coalesce(Entry.visit_count, 0).desc(), Entry.id.desc())
+        elif clean_srs == "struggling":
+            max_lapses_subq = (
+                select(func.coalesce(func.max(ReviewState.lapses), 0))
+                .where(
+                    ReviewState.user_id == user_id,
+                    ReviewState.entry_id == Entry.id,
+                )
+                .correlate(Entry)
+                .scalar_subquery()
+            )
+            order_clauses = (max_lapses_subq.desc(), Entry.id.desc())
         else:
             order_clauses = (Entry.id.desc(),)
 
@@ -1897,6 +1944,210 @@ def db_get_review_progress(
         mastered_cards=mastered_cards,
         studied_cards=studied_cards,
     )
+
+
+def db_get_entry_mastery_badges(
+    user_id: int,
+    entry_ids: list[int],
+    *,
+    now: int | None = None,
+) -> dict[int, str]:
+    """Batch-fetch entry-level FSRS status badges for a page of entries.
+
+    Returns {entry_id: 'due' | 'mastered' | 'learning'} for studied entries
+    only (unstudied entries are omitted). Consistent with `srs=mastered`:
+    'mastered' requires ALL studied modes for that entry to be in Review state
+    with stability >= MASTERED_STABILITY_DAYS.
+    """
+    if not entry_ids:
+        return {}
+    current_time = int(time.time()) if now is None else int(now)
+    with Session(engine) as session:
+        rows = (
+            session.query(
+                ReviewState.entry_id,
+                ReviewState.state,
+                ReviewState.stability,
+                ReviewState.due_at,
+            )
+            .filter(
+                ReviewState.user_id == user_id,
+                ReviewState.entry_id.in_(entry_ids),
+            )
+            .all()
+        )
+    grouped: dict[int, list[tuple[int, float | None, int]]] = {}
+    for row in rows:
+        grouped.setdefault(row.entry_id, []).append(
+            (row.state, row.stability, row.due_at)
+        )
+    badges: dict[int, str] = {}
+    review_state_val = int(FsrsState.Review.value)
+    for eid, states in grouped.items():
+        if any(due_at <= current_time for _, _, due_at in states):
+            badges[eid] = "due"
+        elif all(
+            st == review_state_val
+            and stab is not None
+            and stab >= MASTERED_STABILITY_DAYS
+            for st, stab, _ in states
+        ):
+            badges[eid] = "mastered"
+        else:
+            badges[eid] = "learning"
+    return badges
+
+
+def _heatmap_level(count: int) -> int:
+    if count <= 0:
+        return 0
+    if count <= 2:
+        return 1
+    if count <= 6:
+        return 2
+    if count <= 14:
+        return 3
+    return 4
+
+
+def db_get_study_stats(
+    user_id: int,
+    *,
+    tz_name: str | None = None,
+    weeks: int = 12,
+    now: int | None = None,
+) -> dict[str, object]:
+    """Return a 12-week Monday-aligned daily review heatmap and per-mode FSRS
+    breakdown from ReviewLog + ReviewState. Per-mode `due` counts are left at 0
+    for the caller to fill via `count_due_reviews()` so they match Today Desk."""
+    clean_weeks = max(1, min(int(weeks), 26))
+    current_time = int(time.time()) if now is None else int(now)
+    tz = _resolve_tz(tz_name)
+    local_now = datetime.fromtimestamp(current_time, tz=tz)
+    today_date = local_now.date()
+    days_since_monday = today_date.weekday()
+    grid_start_date = today_date - timedelta(
+        days=days_since_monday + (clean_weeks - 1) * 7
+    )
+    cutoff_ts = int(
+        datetime(
+            grid_start_date.year,
+            grid_start_date.month,
+            grid_start_date.day,
+            tzinfo=tz,
+        ).timestamp()
+    )
+
+    mode_order = ("cloze", "meaning", "listen")
+    mode_logs: dict[str, dict[str, int]] = {
+        m: {"reviews": 0, "good": 0, "again": 0} for m in mode_order
+    }
+    daily_cards: dict[str, set[tuple[int, str]]] = {}
+
+    with Session(engine) as session:
+        log_rows = (
+            session.query(
+                ReviewLog.id,
+                ReviewLog.entry_id,
+                ReviewLog.mode,
+                ReviewLog.grade,
+                ReviewLog.reviewed_at,
+            )
+            .filter(
+                ReviewLog.user_id == user_id,
+                ReviewLog.reviewed_at >= cutoff_ts,
+                ReviewLog.reviewed_at <= current_time,
+            )
+            .all()
+        )
+        for row in log_rows:
+            day_key = datetime.fromtimestamp(row.reviewed_at, tz=tz).date().isoformat()
+            card_key = (row.entry_id if row.entry_id is not None else -row.id, row.mode)
+            daily_cards.setdefault(day_key, set()).add(card_key)
+            if row.mode in mode_logs:
+                mode_logs[row.mode]["reviews"] += 1
+                if row.grade == "good":
+                    mode_logs[row.mode]["good"] += 1
+                elif row.grade == "again":
+                    mode_logs[row.mode]["again"] += 1
+
+        mastered_expr = case(
+            (
+                (ReviewState.state == int(FsrsState.Review.value))
+                & (ReviewState.stability >= MASTERED_STABILITY_DAYS),
+                1,
+            ),
+            else_=0,
+        )
+        state_rows = (
+            session.query(
+                ReviewState.mode,
+                func.count(ReviewState.entry_id),
+                func.coalesce(func.sum(mastered_expr), 0),
+            )
+            .join(Entry, ReviewState.entry_id == Entry.id)
+            .filter(
+                ReviewState.user_id == user_id,
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+            )
+            .group_by(ReviewState.mode)
+            .all()
+        )
+
+    state_by_mode: dict[str, tuple[int, int]] = {}
+    for mode_name, studied_cnt, mastered_cnt in state_rows:
+        state_by_mode[mode_name] = (int(studied_cnt or 0), int(mastered_cnt or 0))
+
+    days_list: list[dict[str, object]] = []
+    active_days = 0
+    total_cards = 0
+    cursor = grid_start_date
+    while cursor <= today_date:
+        key = cursor.isoformat()
+        cnt = len(daily_cards.get(key, ()))
+        if cnt > 0:
+            active_days += 1
+            total_cards += cnt
+        days_list.append(
+            {
+                "date": key,
+                "weekday": cursor.weekday(),
+                "count": cnt,
+                "level": _heatmap_level(cnt),
+            }
+        )
+        cursor += timedelta(days=1)
+
+    modes_out: dict[str, dict[str, object]] = {}
+    for m in mode_order:
+        studied, mastered = state_by_mode.get(m, (0, 0))
+        learning = max(0, studied - mastered)
+        log_info = mode_logs[m]
+        reviews = log_info["reviews"]
+        good = log_info["good"]
+        again = log_info["again"]
+        accuracy_pct = round((good * 100) / reviews) if reviews > 0 else None
+        modes_out[m] = {
+            "studied": studied,
+            "learning": learning,
+            "mastered": mastered,
+            "due": 0,
+            "reviews": reviews,
+            "good": good,
+            "again": again,
+            "accuracy_pct": accuracy_pct,
+        }
+
+    return {
+        "start_date": grid_start_date.isoformat(),
+        "end_date": today_date.isoformat(),
+        "weeks": clean_weeks,
+        "active_days": active_days,
+        "total_cards": total_cards,
+        "days": days_list,
+        "modes": modes_out,
+    }
 
 
 def db_get_definition_by_id(user_id: int, definition_id: int):
@@ -2576,6 +2827,113 @@ def db_promote_capture_items(
                     )
         session.commit()
     return results
+
+
+_EXAMPLE_ITALIC_LABEL_RE = re.compile(r"^\*[^*\s].*[^*\s]\*$")
+_EXAMPLE_BULLET_LINE_RE = re.compile(r"^\*\s")
+
+
+def _example_has_quote_paragraphs(raw_example: str) -> bool:
+    """Mirror utils._example_sentences() quote detection so appending a real
+    usage preserves Cloze extraction for both existing and newly appended lines."""
+    for para in re.split(r"\r?\n\s*\r?\n", raw_example.strip()):
+        lines = [line.strip() for line in para.strip().splitlines() if line.strip()]
+        if not lines:
+            continue
+        if (
+            len(lines) == 1
+            and _EXAMPLE_ITALIC_LABEL_RE.match(lines[0])
+            and not _EXAMPLE_BULLET_LINE_RE.match(lines[0])
+        ):
+            continue
+        if all(line.startswith((">", "*")) for line in lines):
+            return True
+    return False
+
+
+def _normalize_usage_for_dedup(text: str) -> str:
+    lines = [line.lstrip(">* ").strip() for line in (text or "").splitlines()]
+    return " ".join(" ".join(lines).split()).lower()
+
+
+def db_append_capture_usage(
+    user_id: int,
+    item_id: int,
+    entry_id: int,
+    parse_entry_fn,
+) -> dict[str, object]:
+    """Append a captured item's real-world context sentence onto an existing
+    Entry.example (matching its quote/plain format for Cloze safety) and mark
+    the capture item promoted to that entry atomically."""
+    with Session(engine) as session:
+        item = (
+            session.query(PageCaptureItem)
+            .join(PageNote, PageCaptureItem.page_note_id == PageNote.id)
+            .filter(PageCaptureItem.id == item_id, PageNote.user_id == user_id)
+            .first()
+        )
+        if not item:
+            return {"status": "not_found", "item_id": item_id}
+
+        entry = (
+            session.query(Entry)
+            .options(noload(Entry.definitions))
+            .filter(
+                Entry.id == entry_id,
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+            )
+            .first()
+        )
+        if not entry:
+            return {"status": "entry_not_found", "item_id": item_id, "entry_id": entry_id}
+
+        if item.promoted_entry_id is not None:
+            if item.promoted_entry_id == entry.id:
+                return {
+                    "status": "already_promoted",
+                    "item_id": item_id,
+                    "entry_id": entry.id,
+                }
+            return {
+                "status": "conflict",
+                "item_id": item_id,
+                "entry_id": item.promoted_entry_id,
+            }
+
+        clean_context = " ".join((item.context or "").split()).lstrip(">* ").strip()
+        if not clean_context:
+            return {"status": "empty_context", "item_id": item_id, "entry_id": entry.id}
+
+        norm_new = _normalize_usage_for_dedup(clean_context)
+        entry_ctx, _ = parse_entry_fn(entry.text)
+        norm_entry_ctx = _normalize_usage_for_dedup(entry_ctx)
+        raw_example = (entry.example or "").strip()
+        norm_example = _normalize_usage_for_dedup(raw_example)
+
+        if norm_new and (norm_new in norm_entry_ctx or norm_new in norm_example):
+            item.promoted_entry_id = entry.id
+            session.commit()
+            return {
+                "status": "already_present",
+                "item_id": item_id,
+                "entry_id": entry.id,
+            }
+
+        if not raw_example:
+            entry.example = f"> {clean_context}"
+        elif _example_has_quote_paragraphs(raw_example):
+            entry.example = f"{raw_example}\n\n> {clean_context}"
+        else:
+            entry.example = f"{raw_example}\n\n{clean_context}"
+
+        item.promoted_entry_id = entry.id
+        session.commit()
+        return {
+            "status": "appended",
+            "item_id": item_id,
+            "entry_id": entry.id,
+        }
 
 
 def main():

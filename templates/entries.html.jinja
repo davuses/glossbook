@@ -20,6 +20,7 @@
 {% macro view_qs(extra) -%}
 {%- set parts = [] -%}
 {%- if search_query %}{% set _ = parts.append('q=' ~ (search_query | urlencode)) %}{% endif -%}
+{%- if srs %}{% set _ = parts.append('srs=' ~ (srs | urlencode)) %}{% endif -%}
 {%- if sort and sort != 'newest' %}{% set _ = parts.append('sort=' ~ (sort | urlencode)) %}{% endif -%}
 {%- if parts %}{{ extra }}{{ parts | join('&') }}{% endif -%}
 {%- endmacro %}
@@ -47,6 +48,7 @@
     {% elif show_definition %}{% set _ = clear_parts.append('show_definition=true') %}
     {% elif show_example %}{% set _ = clear_parts.append('show_example=true') %}
     {% elif needs_definition %}{% set _ = clear_parts.append('needs_definition=true') %}{% endif %}
+    {% if srs %}{% set _ = clear_parts.append('srs=' ~ (srs | urlencode)) %}{% endif %}
     {% if sort and sort != 'newest' %}{% set _ = clear_parts.append('sort=' ~ (sort | urlencode)) %}{% endif %}
     <a class="button button-ghost" id="clear-search-link" href="/entries{% if clear_parts %}?{{ clear_parts | join('&') }}{% endif %}"{% if not search_query %} hidden{% endif %}>{{ t('entries.clear') }}</a>
 </form>
@@ -70,6 +72,15 @@
             href="/entries?needs_definition=true{{ view_qs('&') }}">{{ t('entries.tab_needs_def') }}{% if undefined_count > 0 %}<span id="undefined-count-badge" data-count="{{ undefined_count }}"{% if search_query %} hidden{% endif %}> ({{ undefined_count }})</span>{% endif %}</a>
     </nav>
     <div class="entries-toolbar-right">
+        <label class="sort-control" for="entries-srs-select">
+            <span>{{ t('entries.srs_label') }}</span>
+            <select class="sort-select" id="entries-srs-select" name="srs" form="entries-search-form">
+                <option value=""{% if not srs %} selected{% endif %}>{{ t('entries.srs_all') }}</option>
+                <option value="due"{% if srs == 'due' %} selected{% endif %}>{{ t('entries.srs_due') }}</option>
+                <option value="struggling"{% if srs == 'struggling' %} selected{% endif %}>{{ t('entries.srs_struggling') }}</option>
+                <option value="mastered"{% if srs == 'mastered' %} selected{% endif %}>{{ t('entries.srs_mastered') }}</option>
+            </select>
+        </label>
         <label class="sort-control" for="entries-sort-select">
             <span>{{ t('entries.sort_label') }}</span>
             <select class="sort-select" id="entries-sort-select" name="sort" form="entries-search-form">
@@ -559,6 +570,7 @@
         const showDefinitionInput = form.querySelector('input[name="show_definition"]');
         const showExampleInput = form.querySelector('input[name="show_example"]');
         const needsDefinitionInput = form.querySelector('input[name="needs_definition"]');
+        const srsSelect = document.getElementById("entries-srs-select");
         const sortSelect = document.getElementById("entries-sort-select");
         const countEl = document.getElementById("results-count");
         const clearLink = document.getElementById("clear-search-link");
@@ -579,6 +591,13 @@
             debounceTimer = setTimeout(runLiveSearch, 300);
         });
 
+        if (srsSelect) {
+            srsSelect.addEventListener("change", function () {
+                clearTimeout(debounceTimer);
+                runLiveSearch();
+            });
+        }
+
         if (sortSelect) {
             sortSelect.addEventListener("change", function () {
                 clearTimeout(debounceTimer);
@@ -592,25 +611,27 @@
 
             const url = new URL(form.action, window.location.href);
             const query = input.value.trim();
+            const srsVal = srsSelect ? srsSelect.value : "";
             const sortVal = sortSelect ? sortSelect.value : "newest";
             if (query) url.searchParams.set("q", query);
             if (entriesOnlyInput) url.searchParams.set("entries_only", "true");
             if (showDefinitionInput) url.searchParams.set("show_definition", "true");
             if (showExampleInput) url.searchParams.set("show_example", "true");
             if (needsDefinitionInput) url.searchParams.set("needs_definition", "true");
+            if (srsVal) url.searchParams.set("srs", srsVal);
             if (sortVal && sortVal !== "newest") url.searchParams.set("sort", sortVal);
 
             fetchJson(url, {
                 headers: { "X-Requested-With": "XMLHttpRequest" },
                 signal: abortController.signal,
             })
-                .then((data) => applyResults(data, url, sortVal))
+                .then((data) => applyResults(data, url, sortVal, srsVal))
                 .catch((err) => {
                     if (err.name !== "AbortError") console.error(err);
                 });
         }
 
-        function applyResults(data, url, sortVal) {
+        function applyResults(data, url, sortVal, srsVal) {
             results.innerHTML = data.results_html;
             if (typeof onSwapped === "function") onSwapped();
             if (countEl) {
@@ -626,6 +647,11 @@
             if (clearLink) {
                 clearLink.hidden = !data.matching;
                 const clearUrl = new URL(clearLink.href, window.location.href);
+                if (srsVal) {
+                    clearUrl.searchParams.set("srs", srsVal);
+                } else {
+                    clearUrl.searchParams.delete("srs");
+                }
                 if (sortVal && sortVal !== "newest") {
                     clearUrl.searchParams.set("sort", sortVal);
                 } else {
@@ -642,6 +668,11 @@
                     tabUrl.searchParams.set("q", data.query);
                 } else {
                     tabUrl.searchParams.delete("q");
+                }
+                if (srsVal) {
+                    tabUrl.searchParams.set("srs", srsVal);
+                } else {
+                    tabUrl.searchParams.delete("srs");
                 }
                 if (sortVal && sortVal !== "newest") {
                     tabUrl.searchParams.set("sort", sortVal);

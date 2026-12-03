@@ -6,6 +6,33 @@ from typing import Any
 
 CHANGELOG_ENTRIES: list[dict[str, Any]] = [
     {
+        "id": "2026-12-04-real-usage-srs-heatmap-story",
+        "date": "2026-12-04",
+        "tag": "new",
+        "en": {
+            "title": "Real-Usage Accumulation, FSRS Filters, Study Heatmap & Reading Passages",
+            "summary": "Accumulate real quotes into existing words with one click, filter your lexicon by FSRS status, inspect your 12-week activity heatmap, and read ephemeral AI passages.",
+            "items": [
+                "1-click + Add usage on Capture Inbox and the Chrome Side Panel: when a captured word is already in your dictionary, append the newly encountered real sentence straight into its Examples (Cloze-ready) without creating duplicates.",
+                "Real-usage archive alignment: AI Draft now generates Longman/Oxford Learner-style plain-English definitions only and never plants synthetic sentences into your Examples or Context.",
+                "FSRS filters & mastery dots on /entries: filter by Due, Struggling (most lapsed first), or Mastered, with quiet status dots beside studied words.",
+                "12-week Study Activity Heatmap & per-mode breakdown: tap Activity → on Today Desk to see daily review density and Cloze / Meaning / Listen accuracy.",
+                "Ephemeral AI Reading Passages (/story): weave up to 5 due or struggling words into a fresh plain-English micro-story with clickable word lookup & audio, never saved into your examples.",
+            ],
+        },
+        "zh-CN": {
+            "title": "真实用例积累、FSRS 词库筛选、学习热力图与语境短文",
+            "summary": "一键把阅读中遇到的新例句追加到已有词条，按 FSRS 状态筛选词库，查看 12 周学习热力图，并用临时 AI 语境短文巩固生词。",
+            "items": [
+                "收集箱与 Chrome 扩展新增一键「+ 添为用例」：遇到词库里已有的词，可直接把新抓取的真实原句追加到该词条的例句区（兼容填空复习），自动去重不建重复词条。",
+                "坚守真实用例收藏理念：AI 释义草稿现在仅生成朗文 / 牛津高阶风格的浅显英英释义，不再向例句或语境栏填入机器合成例句。",
+                "词库页（/entries）新增 FSRS 复习状态筛选（待复习 / 易错词 / 已掌握），并在已学词条旁显示克制的状态圆点。",
+                "12 周学习活动热力图与分模式统计：点击「今日」页学习进度条右侧的「学习记录 →」，即可查看每日复习密度及填空 / 释义 / 听写模式正确率。",
+                "临时 AI 语境短文（/story）：将最多 5 个待复习或易错词编织进 1–2 段自然浅显的英文短文，点击高亮词即可查释义与听发音，仅作本次阅读绝不写入用例收藏。",
+            ],
+        },
+    },
+    {
         "id": "2026-12-02-progress-listen-ai",
         "date": "2026-12-02",
         "tag": "new",

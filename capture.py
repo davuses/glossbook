@@ -1,4 +1,6 @@
 import logging
+import time
+import urllib.parse
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -13,6 +15,7 @@ from ai_service import (
     AIValidationError,
     MAX_AUDIO_BYTES,
     draft_definition,
+    generate_context_story,
     grade_pronunciation,
     is_ai_configured,
 )
@@ -23,6 +26,7 @@ from database import (
     PageNoteRecord,
     UserRecord,
     db_add_capture_item,
+    db_append_capture_usage,
     db_clear_promoted_items,
     db_count_pending_capture_items,
     db_delete_capture_item,
@@ -31,12 +35,14 @@ from database import (
     db_get_page_note_by_url,
     db_get_primary_definitions_by_entry_ids,
     db_get_review_progress,
+    db_get_study_stats,
     db_promote_capture_items,
     db_update_capture_item,
     db_upsert_page_note,
 )
 from utils import (
     EXTENSION_VERSION,
+    count_due_reviews,
     get_all_words,
     get_due_review_summary,
     get_IPA,
@@ -47,7 +53,9 @@ from utils import (
     normalize_page_url,
     normalize_pronoun_casing,
     parse_entry_text,
+    pick_story_words,
     strip_markdown_to_plain,
+    tokenize_story_paragraphs,
     validate_entry_fields,
 )
 
@@ -82,6 +90,10 @@ class UpdateCaptureItemRequest(BaseModel):
 
 class PromoteItemsRequest(BaseModel):
     item_ids: list[int] = Field(default_factory=list)
+
+
+class AppendUsageRequest(BaseModel):
+    entry_id: int = Field(..., ge=1)
 
 
 class ClearPromotedRequest(BaseModel):
@@ -180,6 +192,41 @@ def get_user_summary(
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+@api_router.get("/study-stats", response_class=JSONResponse)
+def get_study_stats(
+    request: Request,
+    tz: str = Query("", max_length=64),
+    weeks: int = Query(12, ge=1, le=26),
+    current_user: UserRecord = Depends(require_api_user),
+):
+    resolved_tz = tz.strip() or urllib.parse.unquote(
+        request.cookies.get("glossbook_tz", "")
+    )
+    now_ts = int(time.time())
+    stats = db_get_study_stats(
+        current_user.id, tz_name=resolved_tz or None, weeks=weeks, now=now_ts
+    )
+    modes = stats["modes"]
+    if isinstance(modes, dict):
+        for mode_name in ("cloze", "meaning", "listen"):
+            mode_info = modes.get(mode_name)
+            if isinstance(mode_info, dict):
+                mode_info["due"] = count_due_reviews(
+                    current_user.id, mode=mode_name, now=now_ts
+                )
+    progress = db_get_review_progress(
+        current_user.id, tz_name=resolved_tz or None, now=now_ts
+    )
+    stats["summary"] = {
+        "reviewed_today": progress.reviewed_today,
+        "streak_days": progress.streak_days,
+        "studied_cards": progress.studied_cards,
+        "learning_cards": progress.learning_cards,
+        "mastered_cards": progress.mastered_cards,
+    }
+    return JSONResponse(stats, headers={"Cache-Control": "no-store"})
 
 
 @api_router.put("/page-note", response_class=JSONResponse)
@@ -311,6 +358,37 @@ def promote_capture_items(
         invalidate_words_cache(current_user.id)
         invalidate_quiz_pool_cache(current_user.id)
     return JSONResponse({"results": results}, headers={"Cache-Control": "no-store"})
+
+
+@api_router.post(
+    "/page-note/items/{item_id}/append-usage", response_class=JSONResponse
+)
+def append_capture_usage(
+    item_id: int,
+    payload: AppendUsageRequest,
+    current_user: UserRecord = Depends(require_api_user),
+):
+    result = db_append_capture_usage(
+        current_user.id, item_id, payload.entry_id, parse_entry_text
+    )
+    status = result.get("status")
+    if status == "not_found":
+        raise HTTPException(status_code=404, detail="Capture item not found")
+    if status == "entry_not_found":
+        raise HTTPException(status_code=404, detail="Entry not found")
+    if status == "empty_context":
+        raise HTTPException(
+            status_code=400,
+            detail="Capture item has no context sentence to append.",
+        )
+    if status == "conflict":
+        raise HTTPException(
+            status_code=409,
+            detail="Capture item was already added to a different entry.",
+        )
+    if status == "appended":
+        invalidate_quiz_pool_cache(current_user.id)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @api_router.get("/lookup", response_class=JSONResponse)
@@ -592,6 +670,76 @@ async def ai_define_endpoint(
             "definition_md": result.definition_md,
             "example_sentence": result.example_sentence,
             "nuance_note": result.nuance_note,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+class AiStoryRequest(BaseModel):
+    exclude_ids: list[int] = Field(default_factory=list, max_length=30)
+    count: int = Field(default=5, ge=2, le=6)
+
+
+@api_router.post("/ai/story", response_class=JSONResponse)
+async def ai_story_endpoint(
+    payload: AiStoryRequest,
+    current_user: UserRecord = Depends(require_api_user),
+):
+    if not is_ai_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="AI reading passages are not configured on this server.",
+        )
+
+    exclude_set = {eid for eid in payload.exclude_ids if isinstance(eid, int) and eid > 0}
+    story_words = await run_in_threadpool(
+        pick_story_words,
+        current_user.id,
+        payload.count,
+        exclude_set,
+    )
+    if len(story_words) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Add at least 2 entries to your dictionary before generating a reading passage.",
+        )
+
+    _enforce_ai_rate_limit(current_user.id)
+
+    ai_words = [
+        {"word": sw.word, "definition": sw.definition_preview}
+        for sw in story_words
+    ]
+    try:
+        story = await run_in_threadpool(generate_context_story, words=ai_words)
+    except AINotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AIValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AIRateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except AIUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    tokenized_paragraphs, used_ids = tokenize_story_paragraphs(
+        story.paragraphs, story_words
+    )
+    words_payload = [
+        {
+            "entry_id": sw.entry_id,
+            "word": sw.word,
+            "ipa": sw.ipa,
+            "definition_preview": sw.definition_preview,
+            "reason": sw.reason,
+            "used_in_story": sw.entry_id in used_ids,
+        }
+        for sw in story_words
+    ]
+    return JSONResponse(
+        {
+            "title": story.title.strip(),
+            "paragraphs": tokenized_paragraphs,
+            "words": words_payload,
         },
         headers={"Cache-Control": "no-store"},
     )

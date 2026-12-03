@@ -16,6 +16,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, NavigableString
 from fastapi import HTTPException
+from fsrs import State as FsrsState
 import markdown2
 from markupsafe import Markup, escape
 import nh3
@@ -28,6 +29,7 @@ from database import (
     ImportedEntry,
     ImportedPageNote,
     ImportedReviewState,
+    MASTERED_STABILITY_DAYS,
     PageNoteRecord,
     ParsedUserImport,
     ReviewStateRecord,
@@ -39,6 +41,7 @@ from database import (
     db_get_meaning_source_entries,
     db_get_primary_definitions_by_entry_ids,
     db_get_quiz_source_entries,
+    db_get_review_states_by_entry,
     db_get_review_states_for_mode,
 )
 from thesaurus import ThesaurusSense, fetch_thesaurus_senses, lookup_thesaurus
@@ -1282,6 +1285,178 @@ def _select_srs_candidates(
     return chosen, len(active_pool), total_due
 
 
+@dataclass(frozen=True)
+class StoryWord:
+    entry_id: int
+    word: str
+    ipa: str
+    definition_preview: str
+    reason: str
+
+
+_MAX_STORY_WORD_LEN = 60
+_MAX_STORY_DEF_LEN = 220
+
+
+def pick_story_words(
+    user_id: int,
+    count: int = 5,
+    exclude_entry_ids: Collection[int] = frozenset(),
+    *,
+    now: int | None = None,
+    rng: random.Random = random,
+) -> list[StoryWord]:
+    """Select 2..`count` distinct headwords for an ephemeral AI Context Story,
+    prioritizing FSRS due -> lapsed -> learning -> recent entries with
+    definitions (falling back to any non-hidden entries if needed).
+    Returns [] if fewer than 2 distinct valid headwords exist."""
+    target = max(2, min(int(count), 6))
+    current_time = int(time.time()) if now is None else int(now)
+    excluded = set(exclude_entry_ids)
+
+    defined_rows = db_get_meaning_source_entries(user_id)
+    defined_ids = {eid for eid, _, _ in defined_rows}
+    all_rows = db_get_quiz_source_entries(user_id)
+    review_states_by_entry = db_get_review_states_by_entry(user_id)
+
+    review_val = int(FsrsState.Review.value)
+
+    def _classify_reason(entry_id: int) -> tuple[int, str]:
+        states = review_states_by_entry.get(entry_id)
+        if not states:
+            return (3, "recent")
+        if any(rs.due_at <= current_time for rs in states):
+            return (0, "due")
+        if any(rs.lapses > 0 for rs in states):
+            return (1, "lapsed")
+        if any(
+            rs.state != review_val
+            or rs.stability is None
+            or rs.stability < MASTERED_STABILITY_DAYS
+            for rs in states
+        ):
+            return (2, "learning")
+        return (4, "recent")
+
+    # Build candidate tuples: (priority_tier, has_def_rank, is_excluded_rank, entry_id, word, reason)
+    buckets: dict[tuple[int, int, int], list[tuple[int, str, str]]] = {}
+    for entry_id, raw_text, _ in all_rows:
+        _, word = parse_entry_text(raw_text)
+        clean_word = " ".join(word.split()).strip()
+        if (
+            not clean_word
+            or len(clean_word) > _MAX_STORY_WORD_LEN
+            or "\n" in word
+            or "\r" in word
+        ):
+            continue
+        tier, reason = _classify_reason(entry_id)
+        has_def_rank = 0 if entry_id in defined_ids else 1
+        excl_rank = 1 if entry_id in excluded else 0
+        key = (excl_rank, has_def_rank, tier)
+        buckets.setdefault(key, []).append((entry_id, clean_word, reason))
+
+    selected: list[tuple[int, str, str]] = []
+    seen_words: set[str] = set()
+    for key in sorted(buckets.keys()):
+        items = list(buckets[key])
+        rng.shuffle(items)
+        for entry_id, clean_word, reason in items:
+            wkey = clean_word.lower()
+            if wkey in seen_words:
+                continue
+            seen_words.add(wkey)
+            selected.append((entry_id, clean_word, reason))
+            if len(selected) >= target:
+                break
+        if len(selected) >= target:
+            break
+
+    if len(selected) < 2:
+        return []
+
+    selected_ids = [eid for eid, _, _ in selected]
+    defs_by_id = db_get_primary_definitions_by_entry_ids(user_id, selected_ids)
+    try:
+        ipa_map = get_IPA_batch(word for _, word, _ in selected)
+    except Exception:
+        ipa_map = {}
+
+    story_words: list[StoryWord] = []
+    for entry_id, clean_word, reason in selected:
+        raw_def = defs_by_id.get(entry_id, "")
+        plain_def = ""
+        if raw_def:
+            plain_def = " ".join(
+                normalize_pronoun_casing(strip_markdown_to_plain(raw_def)).split()
+            )
+            if len(plain_def) > _MAX_STORY_DEF_LEN:
+                plain_def = plain_def[: _MAX_STORY_DEF_LEN - 1].rstrip() + "…"
+        story_words.append(
+            StoryWord(
+                entry_id=entry_id,
+                word=clean_word,
+                ipa=ipa_map.get(clean_word, ""),
+                definition_preview=plain_def,
+                reason=reason,
+            )
+        )
+    return story_words
+
+
+def tokenize_story_paragraphs(
+    paragraphs: list[str], words: list[StoryWord]
+) -> tuple[list[list[dict[str, object]]], set[int]]:
+    """Deterministically match target words inside story paragraphs using
+    `_compile_cloze_pattern`, resolving overlapping matches longest-first.
+
+    Returns (tokenized_paragraphs, used_entry_ids) where each paragraph is a
+    list of safe text/word token dicts for DOM rendering without HTML injection.
+    """
+    compiled: list[tuple[re.Pattern[str], int]] = []
+    for sw in words:
+        pat = _compile_cloze_pattern(sw.word)
+        if pat is not None:
+            compiled.append((pat, sw.entry_id))
+
+    used_ids: set[int] = set()
+    tokenized: list[list[dict[str, object]]] = []
+
+    for raw_para in paragraphs:
+        para = " ".join((raw_para or "").split()).strip()
+        if not para:
+            continue
+        spans: list[tuple[int, int, int]] = []
+        for pat, eid in compiled:
+            for m in pat.finditer(para):
+                if m.end() > m.start():
+                    spans.append((m.start(), m.end(), eid))
+
+        # Earliest start first; tie-break by longest span first
+        spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+        kept: list[tuple[int, int, int]] = []
+        cursor = 0
+        for start, end, eid in spans:
+            if start >= cursor:
+                kept.append((start, end, eid))
+                cursor = end
+
+        tokens: list[dict[str, object]] = []
+        pos = 0
+        for start, end, eid in kept:
+            if start > pos:
+                tokens.append({"type": "text", "text": para[pos:start]})
+            tokens.append({"type": "word", "text": para[start:end], "entry_id": eid})
+            used_ids.add(eid)
+            pos = end
+        if pos < len(para):
+            tokens.append({"type": "text", "text": para[pos:]})
+        if tokens:
+            tokenized.append(tokens)
+
+    return tokenized, used_ids
+
+
 def pick_review_session(
     user_id: int,
     limit: int = 10,
@@ -1563,6 +1738,7 @@ class EntryDisplay:
     raw_word: str = ""
     example_preview: str = ""
     example_is_long: bool = False
+    mastery_status: str = ""
 
 
 def clear_thesaurus_cache() -> None:

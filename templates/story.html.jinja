@@ -1,0 +1,244 @@
+{% extends "base.html.jinja" %}
+{% from "_page_header.html.jinja" import page_header with context %}
+{% block title %}{{ t('story.title') }}{% endblock title %}
+{% block body_class %}page-narrow{% endblock body_class %}
+{% block nav_active %}today{% endblock nav_active %}
+
+{% block body %}
+{{ page_header(title=t('story.title'), subtitle=t('story.subtitle'), show_add=False) }}
+
+<main class="page-content story-page">
+    <p class="story-ephemeral-note">{{ t('story.ephemeral_note') }}</p>
+
+    {% if not ai_enabled %}
+    <section class="card story-empty-card">
+        <p>{{ t('story.ai_disabled') }}</p>
+        <div class="form-actions">
+            <a class="button button-ghost" href="/">{{ t('story.back_today') }}</a>
+        </div>
+    </section>
+    {% elif entries_count < 2 %}
+    <section class="card story-empty-card">
+        <p>{{ t('story.need_words') }}</p>
+        <div class="form-actions">
+            <a class="button button-primary" href="/add_entry">{{ t('nav.add_word') }}</a>
+            <a class="button button-ghost" href="/">{{ t('story.back_today') }}</a>
+        </div>
+    </section>
+    {% else %}
+    <div class="story-controls">
+        <button type="button" class="button button-primary" id="story-generate-btn">{{ t('story.generate_btn') }}</button>
+        <a class="button button-ghost" href="/">{{ t('story.back_today') }}</a>
+    </div>
+
+    <p class="form-error" id="story-error" role="alert" hidden></p>
+
+    <section class="story-stage card" id="story-stage" hidden>
+        <div class="story-chips" id="story-chips" aria-label="{{ t('story.words_aria') }}"></div>
+        <h2 class="story-title" id="story-title"></h2>
+        <div class="story-body" id="story-body"></div>
+    </section>
+
+    <section class="story-word-card card" id="story-word-card" aria-live="polite" hidden>
+        <div class="story-word-card-head">
+            <div class="story-word-card-title-row">
+                <strong class="story-word-card-word" id="story-card-word"></strong>
+                <span class="ipa" id="story-card-ipa" hidden></span>
+                <button type="button"
+                    class="audio-btn audio-btn--sm"
+                    id="story-card-audio"
+                    aria-label="{{ t('entry.play') }}"
+                    title="{{ t('entry.play') }}">
+                    <svg class="icon-play" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><use href="#icon-audio-play"/></svg>
+                    <svg class="icon-pause" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><use href="#icon-audio-pause"/></svg>
+                </button>
+                <span class="story-reason-badge" id="story-card-reason" hidden></span>
+            </div>
+            <a class="button button-ghost button-sm" id="story-card-link" href="/entries">{{ t('story.open_entry') }} &rarr;</a>
+        </div>
+        <p class="story-word-card-def" id="story-card-def"></p>
+    </section>
+
+    <script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const genBtn = document.getElementById("story-generate-btn");
+        const errEl = document.getElementById("story-error");
+        const stageEl = document.getElementById("story-stage");
+        const chipsEl = document.getElementById("story-chips");
+        const titleEl = document.getElementById("story-title");
+        const bodyEl = document.getElementById("story-body");
+        const wordCard = document.getElementById("story-word-card");
+        const cardWord = document.getElementById("story-card-word");
+        const cardIpa = document.getElementById("story-card-ipa");
+        const cardAudio = document.getElementById("story-card-audio");
+        const cardReason = document.getElementById("story-card-reason");
+        const cardLink = document.getElementById("story-card-link");
+        const cardDef = document.getElementById("story-card-def");
+        if (!genBtn) return;
+
+        let recentIds = [];
+        let currentWordsById = new Map();
+        let activeEntryId = null;
+        let isGenerating = false;
+
+        function reasonLabel(reason) {
+            if (reason === "due") return uiText("story_reason_due", null, "Due");
+            if (reason === "lapsed") return uiText("story_reason_lapsed", null, "Struggling");
+            if (reason === "learning") return uiText("story_reason_learning", null, "Learning");
+            return uiText("story_reason_recent", null, "Recent");
+        }
+
+        function selectWord(entryId) {
+            const info = currentWordsById.get(Number(entryId));
+            if (!info || !wordCard) return;
+            activeEntryId = info.entry_id;
+            if (cardWord) cardWord.textContent = info.word;
+            if (cardIpa) {
+                cardIpa.textContent = info.ipa ? "/" + info.ipa + "/" : "";
+                cardIpa.hidden = !info.ipa;
+            }
+            if (cardAudio) {
+                cardAudio.dataset.word = info.word;
+                cardAudio.setAttribute("aria-label", uiText("entries_play_aria", { word: info.word }, "Play pronunciation for " + info.word));
+            }
+            if (cardReason) {
+                cardReason.textContent = reasonLabel(info.reason);
+                cardReason.hidden = !info.reason;
+            }
+            if (cardLink) {
+                cardLink.href = "/entry/" + encodeURIComponent(info.entry_id);
+            }
+            if (cardDef) {
+                cardDef.textContent = info.definition_preview || uiText("story_no_def", null, "No definition saved yet.");
+            }
+            wordCard.hidden = false;
+
+            document.querySelectorAll(".story-chip, .story-word").forEach((el) => {
+                const isMatch = Number(el.dataset.entryId) === activeEntryId;
+                el.classList.toggle("is-active", isMatch);
+                el.setAttribute("aria-pressed", isMatch ? "true" : "false");
+            });
+        }
+
+        if (cardAudio) {
+            cardAudio.addEventListener("click", function () {
+                const w = cardAudio.dataset.word || "";
+                if (w) playWordPronunciation(w, cardAudio);
+            });
+        }
+
+        function renderStory(data) {
+            currentWordsById = new Map();
+            const words = Array.isArray(data.words) ? data.words : [];
+            words.forEach((w) => currentWordsById.set(Number(w.entry_id), w));
+
+            if (chipsEl) {
+                chipsEl.textContent = "";
+                words.forEach((w) => {
+                    const chip = document.createElement("button");
+                    chip.type = "button";
+                    chip.className = "story-chip";
+                    chip.dataset.entryId = String(w.entry_id);
+                    chip.setAttribute("aria-pressed", "false");
+                    chip.textContent = w.word;
+                    chip.addEventListener("click", () => selectWord(w.entry_id));
+                    chipsEl.appendChild(chip);
+                });
+            }
+
+            if (titleEl) titleEl.textContent = data.title || "";
+
+            if (bodyEl) {
+                bodyEl.textContent = "";
+                const paragraphs = Array.isArray(data.paragraphs) ? data.paragraphs : [];
+                paragraphs.forEach((tokens) => {
+                    const p = document.createElement("p");
+                    p.className = "story-paragraph";
+                    if (Array.isArray(tokens)) {
+                        tokens.forEach((tok) => {
+                            if (tok && tok.type === "word" && tok.entry_id) {
+                                const btn = document.createElement("button");
+                                btn.type = "button";
+                                btn.className = "story-word";
+                                btn.dataset.entryId = String(tok.entry_id);
+                                btn.setAttribute("aria-pressed", "false");
+                                btn.textContent = tok.text || "";
+                                btn.addEventListener("click", () => selectWord(tok.entry_id));
+                                p.appendChild(btn);
+                            } else if (tok && tok.text) {
+                                p.appendChild(document.createTextNode(tok.text));
+                            }
+                        });
+                    }
+                    bodyEl.appendChild(p);
+                });
+            }
+
+            if (stageEl) stageEl.hidden = false;
+            if (words.length) {
+                selectWord(words[0].entry_id);
+            } else if (wordCard) {
+                wordCard.hidden = true;
+            }
+        }
+
+        genBtn.addEventListener("click", function () {
+            if (isGenerating) return;
+            isGenerating = true;
+            genBtn.disabled = true;
+            genBtn.textContent = uiText("story_generating", null, "Generating…");
+            if (errEl) {
+                errEl.hidden = true;
+                errEl.textContent = "";
+            }
+            stopWordPronunciation();
+
+            fetch("/api/v1/ai/story", {
+                method: "POST",
+                headers: Object.assign(
+                    { "Content-Type": "application/json", Accept: "application/json" },
+                    csrfHeaders()
+                ),
+                body: JSON.stringify({ exclude_ids: recentIds.slice(-25), count: 5 }),
+            })
+                .then(handleProtectedResponse)
+                .then((resp) =>
+                    resp.json().catch(() => ({})).then((data) => {
+                        if (!resp.ok) {
+                            throw new Error(
+                                (data && data.detail) ||
+                                    uiText("story_failed", null, "Could not generate reading passage.")
+                            );
+                        }
+                        return data;
+                    })
+                )
+                .then((data) => {
+                    const used = Array.isArray(data.words)
+                        ? data.words.map((w) => Number(w.entry_id)).filter(Boolean)
+                        : [];
+                    recentIds = recentIds.concat(used).slice(-25);
+                    renderStory(data);
+                    genBtn.textContent = uiText("story_new_btn", null, "New passage");
+                })
+                .catch((err) => {
+                    if (errEl) {
+                        errEl.textContent =
+                            (err && err.message) ||
+                            uiText("story_failed", null, "Could not generate reading passage.");
+                        errEl.hidden = false;
+                    }
+                    genBtn.textContent = stageEl && !stageEl.hidden
+                        ? uiText("story_new_btn", null, "New passage")
+                        : uiText("story_generate_btn", null, "Generate reading passage");
+                })
+                .finally(() => {
+                    isGenerating = false;
+                    genBtn.disabled = false;
+                });
+        });
+    });
+    </script>
+    {% endif %}
+</main>
+{% endblock body %}

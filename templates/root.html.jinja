@@ -46,25 +46,28 @@
 
     {% if entries_count > 0 %}
     <section class="today-progress" aria-label="{{ t('dash.progress_aria') }}">
-        <div class="today-progress-stats">
-            <div class="today-stat">
-                <span class="today-stat-value">{{ review_progress.reviewed_today }}</span>
-                <span class="today-stat-label">{{ t('dash.stat_today') }}</span>
+        <div class="today-progress-head">
+            <div class="today-progress-stats">
+                <div class="today-stat">
+                    <span class="today-stat-value">{{ review_progress.reviewed_today }}</span>
+                    <span class="today-stat-label">{{ t('dash.stat_today') }}</span>
+                </div>
+                <div class="today-stat">
+                    <span class="today-stat-value">{{ t('dash.streak_one' if review_progress.streak_days == 1 else 'dash.streak_many', n=review_progress.streak_days) }}</span>
+                    <span class="today-stat-label">{{ t('dash.stat_streak') }}</span>
+                </div>
+                <div class="today-stat today-stat--mastery">
+                    <span class="today-stat-value">
+                        {% if review_progress.studied_cards > 0 %}
+                        {{ t('dash.mastery_counts', learning=review_progress.learning_cards, mastered=review_progress.mastered_cards) }}
+                        {% else %}
+                        {{ t('dash.mastery_empty') }}
+                        {% endif %}
+                    </span>
+                    <span class="today-stat-label">{{ t('dash.stat_mastery') }}</span>
+                </div>
             </div>
-            <div class="today-stat">
-                <span class="today-stat-value">{{ t('dash.streak_one' if review_progress.streak_days == 1 else 'dash.streak_many', n=review_progress.streak_days) }}</span>
-                <span class="today-stat-label">{{ t('dash.stat_streak') }}</span>
-            </div>
-            <div class="today-stat today-stat--mastery">
-                <span class="today-stat-value">
-                    {% if review_progress.studied_cards > 0 %}
-                    {{ t('dash.mastery_counts', learning=review_progress.learning_cards, mastered=review_progress.mastered_cards) }}
-                    {% else %}
-                    {{ t('dash.mastery_empty') }}
-                    {% endif %}
-                </span>
-                <span class="today-stat-label">{{ t('dash.stat_mastery') }}</span>
-            </div>
+            <button type="button" class="today-stats-trigger" id="open-study-stats">{{ t('dash.stats_btn') }}</button>
         </div>
         {% if review_progress.studied_cards > 0 %}
         {% set mastered_pct = ((review_progress.mastered_cards * 100) / review_progress.studied_cards) | round(1) %}
@@ -73,13 +76,34 @@
         </div>
         {% endif %}
     </section>
+
+    <dialog class="app-dialog app-dialog--stats" id="study-stats-dialog" aria-labelledby="study-stats-title">
+        <div class="app-dialog-body">
+            <div class="study-stats-header">
+                <div>
+                    <h2 class="app-dialog-title" id="study-stats-title">{{ t('stats.title') }}</h2>
+                    <p class="study-stats-subtitle" id="study-stats-subtitle"></p>
+                </div>
+                <button type="button" class="button button-ghost button-sm" id="close-study-stats" aria-label="{{ t('entry.close') }}">&times;</button>
+            </div>
+            <div id="study-stats-content" class="study-stats-content">
+                <p class="study-stats-loading">{{ t('stats.loading') }}</p>
+            </div>
+        </div>
+    </dialog>
     {% endif %}
 
     {% block dashboard_widgets %}
     <section class="today-study-stage">
         <div class="stage-header">
             <h2>{{ t('dash.quiz_title') }}</h2>
-            <a class="text-action-link" href="/review">{{ t('dash.review_session') }} &rarr;</a>
+            <div class="stage-header-links">
+                {% if ai_enabled and entries_count >= 2 %}
+                <a class="text-action-link" href="/story">{{ t('dash.story_link') }}</a>
+                <span class="stage-header-sep" aria-hidden="true">&middot;</span>
+                {% endif %}
+                <a class="text-action-link" href="/review">{{ t('dash.review_session') }} &rarr;</a>
+            </div>
         </div>
         {{ quiz_card(question, action_exclude=next_exclude, action_label=t('quiz.try_another'), action_id="quiz-next-btn") }}
     </section>
@@ -124,5 +148,205 @@
     </script>
     {% endif %}
 </main>
+
+{% if entries_count > 0 %}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const trigger = document.getElementById("open-study-stats");
+    const dialog = document.getElementById("study-stats-dialog");
+    const closeBtn = document.getElementById("close-study-stats");
+    const contentEl = document.getElementById("study-stats-content");
+    const subtitleEl = document.getElementById("study-stats-subtitle");
+    if (!trigger || !dialog || !contentEl) return;
+
+    let fetchController = null;
+
+    function closeDialog() {
+        if (fetchController) {
+            fetchController.abort();
+            fetchController = null;
+        }
+        if (dialog.open) dialog.close();
+    }
+
+    if (closeBtn) closeBtn.addEventListener("click", closeDialog);
+    dialog.addEventListener("click", function (event) {
+        if (event.target === dialog) closeDialog();
+    });
+
+    function renderStudyStats(data) {
+        contentEl.textContent = "";
+        const activeDays = Number(data.active_days || 0);
+        const totalCards = Number(data.total_cards || 0);
+        if (subtitleEl) {
+            subtitleEl.textContent = uiText(
+                "stats_window_summary",
+                { cards: totalCards, days: activeDays },
+                totalCards + " cards across " + activeDays + " active days (last 12 weeks)"
+            );
+        }
+
+        // Heatmap grid
+        const heatmapWrap = document.createElement("div");
+        heatmapWrap.className = "study-heatmap-wrap";
+
+        const weekdayCol = document.createElement("div");
+        weekdayCol.className = "study-heatmap-weekdays";
+        weekdayCol.setAttribute("aria-hidden", "true");
+        const dayLabels = [
+            uiText("stats_wd_mon", null, "M"),
+            "",
+            uiText("stats_wd_wed", null, "W"),
+            "",
+            uiText("stats_wd_fri", null, "F"),
+            "",
+            uiText("stats_wd_sun", null, "S"),
+        ];
+        dayLabels.forEach((lbl) => {
+            const span = document.createElement("span");
+            span.textContent = lbl;
+            weekdayCol.appendChild(span);
+        });
+        heatmapWrap.appendChild(weekdayCol);
+
+        const grid = document.createElement("div");
+        grid.className = "study-heatmap-grid";
+        grid.setAttribute("role", "grid");
+        grid.setAttribute("aria-label", uiText("stats_heatmap_aria", null, "12-week study activity"));
+
+        const days = Array.isArray(data.days) ? data.days : [];
+        days.forEach((d) => {
+            const cell = document.createElement("span");
+            const lvl = Math.max(0, Math.min(4, Number(d.level || 0)));
+            cell.className = "study-heatmap-cell level-" + lvl;
+            const label = uiText(
+                Number(d.count || 0) === 1 ? "stats_cell_one" : "stats_cell_many",
+                { date: d.date, n: Number(d.count || 0) },
+                d.date + ": " + Number(d.count || 0) + " reviewed"
+            );
+            cell.title = label;
+            cell.setAttribute("aria-label", label);
+            grid.appendChild(cell);
+        });
+        heatmapWrap.appendChild(grid);
+        contentEl.appendChild(heatmapWrap);
+
+        // Legend
+        const legend = document.createElement("div");
+        legend.className = "study-heatmap-legend";
+        const lessSpan = document.createElement("span");
+        lessSpan.textContent = uiText("stats_less", null, "Less");
+        legend.appendChild(lessSpan);
+        for (let lvl = 0; lvl <= 4; lvl++) {
+            const swatch = document.createElement("span");
+            swatch.className = "study-heatmap-cell level-" + lvl;
+            swatch.setAttribute("aria-hidden", "true");
+            legend.appendChild(swatch);
+        }
+        const moreSpan = document.createElement("span");
+        moreSpan.textContent = uiText("stats_more", null, "More");
+        legend.appendChild(moreSpan);
+        contentEl.appendChild(legend);
+
+        // Per-mode breakdown table
+        const modes = data.modes || {};
+        const modeDefs = [
+            { key: "cloze", label: uiText("stats_mode_cloze", null, "Cloze"), href: "/review?mode=cloze" },
+            { key: "meaning", label: uiText("stats_mode_meaning", null, "Meaning"), href: "/review?mode=meaning" },
+            { key: "listen", label: uiText("stats_mode_listen", null, "Listen"), href: "/review?mode=listen" },
+        ];
+
+        const table = document.createElement("table");
+        table.className = "study-mode-table";
+
+        const thead = document.createElement("thead");
+        const headRow = document.createElement("tr");
+        [
+            uiText("stats_col_mode", null, "Mode"),
+            uiText("stats_col_studied", null, "Studied"),
+            uiText("stats_col_due", null, "Due"),
+            uiText("stats_col_mastered", null, "Mastered"),
+            uiText("stats_col_accuracy", null, "Accuracy"),
+        ].forEach((text) => {
+            const th = document.createElement("th");
+            th.textContent = text;
+            headRow.appendChild(th);
+        });
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+        modeDefs.forEach((m) => {
+            const info = modes[m.key] || {};
+            const tr = document.createElement("tr");
+
+            const tdMode = document.createElement("td");
+            const link = document.createElement("a");
+            link.href = m.href;
+            link.textContent = m.label;
+            tdMode.appendChild(link);
+            tr.appendChild(tdMode);
+
+            const tdStudied = document.createElement("td");
+            tdStudied.textContent = String(info.studied || 0);
+            tr.appendChild(tdStudied);
+
+            const tdDue = document.createElement("td");
+            const dueVal = Number(info.due || 0);
+            tdDue.textContent = String(dueVal);
+            if (dueVal > 0) tdDue.className = "study-mode-due";
+            tr.appendChild(tdDue);
+
+            const tdMastered = document.createElement("td");
+            tdMastered.textContent = String(info.mastered || 0);
+            tr.appendChild(tdMastered);
+
+            const tdAcc = document.createElement("td");
+            tdAcc.textContent =
+                typeof info.accuracy_pct === "number" ? info.accuracy_pct + "%" : "—";
+            tr.appendChild(tdAcc);
+
+            tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        contentEl.appendChild(table);
+    }
+
+    trigger.addEventListener("click", function () {
+        if (fetchController) fetchController.abort();
+        fetchController = new AbortController();
+        if (subtitleEl) subtitleEl.textContent = "";
+        contentEl.textContent = "";
+        const loading = document.createElement("p");
+        loading.className = "study-stats-loading";
+        loading.textContent = uiText("stats_loading", null, "Loading activity…");
+        contentEl.appendChild(loading);
+        if (typeof dialog.showModal === "function") {
+            dialog.showModal();
+        } else {
+            dialog.setAttribute("open", "");
+        }
+
+        let tz = "";
+        try {
+            tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+        } catch (_) {}
+        const url = "/api/v1/study-stats" + (tz ? "?tz=" + encodeURIComponent(tz) : "");
+        fetchJson(url, { signal: fetchController.signal })
+            .then((data) => {
+                renderStudyStats(data || {});
+            })
+            .catch((err) => {
+                if (err && err.name === "AbortError") return;
+                contentEl.textContent = "";
+                const errP = document.createElement("p");
+                errP.className = "form-error";
+                errP.textContent = uiText("stats_error", null, "Could not load study activity.");
+                contentEl.appendChild(errP);
+            });
+    });
+});
+</script>
+{% endif %}
 
 {% endblock body %}

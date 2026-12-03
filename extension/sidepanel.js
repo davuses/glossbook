@@ -108,6 +108,11 @@ const STRINGS = {
     promote_linked: "{n} linked to existing",
     promote_done: "Done",
     promote_failed: "Promote failed: {err}",
+    append_usage: "+ Add usage",
+    appending_usage: "Adding…",
+    usage_appended: "Added usage to entry",
+    usage_already_present: "Already saved in entry",
+    usage_append_failed: "Could not add usage: {err}",
     failed: "Failed",
   },
   "zh-CN": {
@@ -220,6 +225,11 @@ const STRINGS = {
     due_many: "{n} 个待复习",
     streak_days: "连续 {n} 天",
     inbox_count: "收集箱 ({n})",
+    append_usage: "+ 添为用例",
+    appending_usage: "添加中…",
+    usage_appended: "已添加用例到词条",
+    usage_already_present: "该用例已在词条中",
+    usage_append_failed: "添加用例失败：{err}",
   },
 };
 
@@ -230,6 +240,10 @@ const state = {
   langPref: "auto",
   lang: "en",
   activeTab: "words",
+  autoSwitchedToSearch: false,
+  initialized: false,
+  lastConsumedCaptureAt: 0,
+  windowId: null,
   settingsOpen: false,
   workspaceShouldShow: false,
   noticeVisible: false,
@@ -536,10 +550,11 @@ function setSettingsOpen(open) {
   syncViewVisibility();
 }
 
-function setActiveTab(tabName) {
+function setActiveTab(tabName, { automatic = false } = {}) {
   const next =
     tabName === "notes" || tabName === "search" ? tabName : "words";
   state.activeTab = next;
+  state.autoSwitchedToSearch = Boolean(automatic && next === "search");
   if (els.tabBtnWords) els.tabBtnWords.setAttribute("aria-selected", String(next === "words"));
   if (els.tabBtnNotes) els.tabBtnNotes.setAttribute("aria-selected", String(next === "notes"));
   if (els.tabBtnSearch) els.tabBtnSearch.setAttribute("aria-selected", String(next === "search"));
@@ -1204,11 +1219,17 @@ function renderItems() {
       tsBtn.className = "sp-pill sp-pill-btn";
       tsBtn.textContent = formatTimestamp(item.timestamp_seconds);
       tsBtn.title = t("jump_ts");
-      tsBtn.addEventListener("click", () => {
-        chrome.runtime.sendMessage({
-          type: "seekYouTube",
-          seconds: item.timestamp_seconds,
-        });
+      tsBtn.addEventListener("click", async () => {
+        try {
+          await chrome.runtime.sendMessage({
+            type: "seekYouTube",
+            seconds: item.timestamp_seconds,
+            tabId: state.tabId,
+            windowId: state.windowId,
+          });
+        } catch {
+          // Ignore when service worker or target tab is unavailable
+        }
       });
       top.appendChild(tsBtn);
     }
@@ -1263,6 +1284,22 @@ function renderItems() {
 
     const actions = document.createElement("div");
     actions.className = "sp-item-actions";
+
+    if (
+      !item.promoted_entry_id &&
+      item.existing_entry_ids &&
+      item.existing_entry_ids.length &&
+      (item.context || "").trim()
+    ) {
+      const appendBtn = document.createElement("button");
+      appendBtn.type = "button";
+      appendBtn.className = "sp-pill sp-pill-btn sp-use-btn";
+      appendBtn.textContent = t("append_usage");
+      appendBtn.addEventListener("click", () => {
+        appendItemUsage(item.id, item.existing_entry_ids[0], appendBtn);
+      });
+      actions.appendChild(appendBtn);
+    }
 
     const lookupBtn = document.createElement("button");
     lookupBtn.type = "button";
@@ -1466,6 +1503,53 @@ function toggleEditBox(li, item) {
   openEditBox(li, item);
 }
 
+async function appendItemUsage(itemId, entryId, triggerBtn) {
+  if (!itemId || !entryId || !triggerBtn || triggerBtn.disabled) return;
+  const gen = state.loadGeneration;
+  const origText = triggerBtn.textContent;
+  triggerBtn.disabled = true;
+  triggerBtn.textContent = t("appending_usage");
+  state.itemErrors.delete(itemId);
+  try {
+    const data = await apiRequest(`/api/v1/page-note/items/${itemId}/append-usage`, {
+      method: "POST",
+      body: JSON.stringify({ entry_id: entryId }),
+    });
+    if (gen !== state.loadGeneration) return;
+    const targetId = (data && data.entry_id) || entryId;
+    const item = state.items.find((it) => it.id === itemId);
+    if (item) {
+      item.promoted_entry_id = targetId;
+    }
+    state.selectedIds.delete(itemId);
+    if (state.summary && state.summary.pendingInboxCount > 0) {
+      state.summary.pendingInboxCount -= 1;
+    }
+    renderItems();
+    syncReviewBar();
+    const statusText =
+      data && data.status === "already_present"
+        ? t("usage_already_present")
+        : t("usage_appended");
+    setStatus(els.promoteStatus, statusText, false, { autoClearMs: 3200 });
+  } catch (err) {
+    if (gen === state.loadGeneration) {
+      state.itemErrors.set(itemId, err.message);
+      setStatus(
+        els.promoteStatus,
+        t("usage_append_failed", { err: err.message }),
+        true
+      );
+      renderItems();
+    }
+  } finally {
+    if (triggerBtn.isConnected) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+  }
+}
+
 async function runItemAiDraft(itemId, triggerBtn) {
   if (!state.aiEnabled || !triggerBtn || triggerBtn.disabled) return;
   const currentItem = state.items.find((it) => it.id === itemId);
@@ -1503,7 +1587,7 @@ async function runItemAiDraft(itemId, triggerBtn) {
     const liveLi = els.itemsList.querySelector(`li[data-item-id="${itemId}"]`);
     if (!liveItem || !liveLi) return;
 
-    const { box, ctxInput, defInput, status } = openEditBox(liveLi, liveItem);
+    const { box, defInput, status } = openEditBox(liveLi, liveItem);
     let draftDef = (data && data.definition_md ? data.definition_md : "").trim();
     if (data && data.nuance_note && data.nuance_note.trim()) {
       draftDef = draftDef
@@ -1512,15 +1596,6 @@ async function runItemAiDraft(itemId, triggerBtn) {
     }
     if (defInput && draftDef) {
       defInput.value = draftDef;
-    }
-    if (
-      ctxInput &&
-      !ctxInput.value.trim() &&
-      data &&
-      data.example_sentence &&
-      data.example_sentence.trim()
-    ) {
-      ctxInput.value = data.example_sentence.trim();
     }
     if (status) {
       setStatus(status, t("ai_draft_ready"), false, { autoClearMs: 3500 });
@@ -1888,7 +1963,7 @@ async function loadPageForTab(tab) {
     els.notesTextarea.value = "";
     syncNotesDot();
     if (state.activeTab !== "search") {
-      setActiveTab("search");
+      setActiveTab("search", { automatic: true });
     } else {
       syncViewVisibility();
     }
@@ -1899,6 +1974,9 @@ async function loadPageForTab(tab) {
   state.workspaceShouldShow = true;
   hideNotice();
   syncNonHttpPanels();
+  if (state.autoSwitchedToSearch && state.activeTab === "search") {
+    setActiveTab("words");
+  }
   syncViewVisibility();
   els.grabPageBtn.textContent = isYouTubeUrl(state.rawUrl)
     ? t("grab_yt")
@@ -1937,9 +2015,18 @@ async function loadPageForTab(tab) {
   }
 }
 
+async function getActiveTabInOwnWindow() {
+  const query =
+    state.windowId !== null
+      ? { active: true, windowId: state.windowId }
+      : { active: true, currentWindow: true };
+  const [tab] = await chrome.tabs.query(query);
+  return tab || null;
+}
+
 async function refreshActiveTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  await loadPageForTab(tab || null);
+  const tab = await getActiveTabInOwnWindow();
+  await loadPageForTab(tab);
 }
 
 function applyCapturedPayload(captured, { verifyTabUrl = false } = {}) {
@@ -1951,6 +2038,12 @@ function applyCapturedPayload(captured, { verifyTabUrl = false } = {}) {
     !samePageUrl(captured.url, state.rawUrl)
   ) {
     return;
+  }
+  if (hasConfig() && state.settingsOpen) {
+    setSettingsOpen(false);
+  }
+  if (state.isHttpTab && state.activeTab === "search") {
+    setActiveTab("words");
   }
   if (captured.word) els.jotWord.value = captured.word;
   if (captured.context) {
@@ -1974,8 +2067,22 @@ function applyCapturedPayload(captured, { verifyTabUrl = false } = {}) {
 
 async function consumePendingCapture() {
   const stored = await chrome.storage.session.get("pendingCapture");
-  if (!stored.pendingCapture) return;
   const captured = stored.pendingCapture;
+  if (!captured) return;
+  if (
+    state.windowId !== null &&
+    typeof captured.windowId === "number" &&
+    captured.windowId !== state.windowId
+  ) {
+    return;
+  }
+  if (
+    typeof captured.capturedAt === "number" &&
+    captured.capturedAt <= state.lastConsumedCaptureAt
+  ) {
+    return;
+  }
+  state.lastConsumedCaptureAt = captured.capturedAt || Date.now();
   await chrome.storage.session.remove("pendingCapture");
   applyCapturedPayload(captured, { verifyTabUrl: true });
 }
@@ -2076,7 +2183,12 @@ els.grabPageBtn.addEventListener("click", () => {
   const gen = state.loadGeneration;
   setStatus(els.jotStatus, t("grabbing"));
   chrome.runtime.sendMessage(
-    { type: "grabFromActiveTab", hintWord: els.jotWord.value.trim() },
+    {
+      type: "grabFromActiveTab",
+      hintWord: els.jotWord.value.trim(),
+      tabId: state.tabId,
+      windowId: state.windowId,
+    },
     (resp) => {
       if (gen !== state.loadGeneration) return;
       if (chrome.runtime.lastError || !resp || !resp.ok) {
@@ -2175,7 +2287,7 @@ async function submitJot({ promoteNow = false } = {}) {
 
   const gen = state.loadGeneration;
   const targetUrl = state.canonicalUrl || state.rawUrl;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await getActiveTabInOwnWindow();
   const freshTitle = (tab && tab.title) || state.title;
   if (gen === state.loadGeneration) state.title = freshTitle;
 
@@ -2293,12 +2405,16 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-chrome.tabs.onActivated.addListener(() => {
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  if (state.windowId !== null && activeInfo.windowId !== state.windowId) {
+    return;
+  }
   refreshActiveTab();
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!tab.active) return;
+  if (state.windowId !== null && tab.windowId !== state.windowId) return;
   if (changeInfo.url) {
     loadPageForTab(tab);
   } else if (changeInfo.title && tabId === state.tabId) {
@@ -2308,13 +2424,49 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === "session" && changes.pendingCapture && changes.pendingCapture.newValue) {
+  if (
+    areaName === "session" &&
+    changes.pendingCapture &&
+    changes.pendingCapture.newValue
+  ) {
+    if (!state.initialized) return;
+    const next = changes.pendingCapture.newValue;
+    if (
+      state.windowId !== null &&
+      typeof next.windowId === "number" &&
+      next.windowId !== state.windowId
+    ) {
+      return;
+    }
     consumePendingCapture();
+    return;
+  }
+  if (areaName === "local") {
+    if (changes.themePref) {
+      const nextTheme = changes.themePref.newValue || "auto";
+      if (nextTheme !== state.themePref) applyTheme(nextTheme);
+    }
+    if (changes.langPref) {
+      const nextLang = changes.langPref.newValue || "auto";
+      const normalizedLang =
+        nextLang === "en" || nextLang === "zh-CN" ? nextLang : "auto";
+      if (normalizedLang !== state.langPref) {
+        state.langPref = normalizedLang;
+        applyLanguage();
+      }
+    }
   }
 });
 
 (async function init() {
+  try {
+    const win = await chrome.windows.getCurrent();
+    state.windowId = win && typeof win.id === "number" ? win.id : null;
+  } catch {
+    state.windowId = null;
+  }
   await loadSettings();
   await Promise.all([refreshActiveTab(), fetchSummary({ force: true })]);
+  state.initialized = true;
   await consumePendingCapture();
 })();

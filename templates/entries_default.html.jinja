@@ -22,6 +22,9 @@
                 <svg class="icon-pause" aria-hidden="true"><use href="#icon-audio-pause"/></svg>
             </button>
             <a href="/entry/{{ display.entry.id }}">{{ display.text }}</a>
+            {% if display.mastery_status %}
+            <span class="mastery-dot mastery-dot--{{ display.mastery_status }}" title="{{ t('entries.srs_badge_' ~ display.mastery_status) }}" aria-label="{{ t('entries.srs_badge_' ~ display.mastery_status) }}"></span>
+            {% endif %}
         </div>
     </td>
     <td class="context-col">{{ display.context }}</td>

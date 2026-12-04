@@ -477,6 +477,99 @@ document.addEventListener("DOMContentLoaded", function () {
   });
 });
 
+const RECENT_ENTRIES_MAX = 10;
+
+function getRecentHistoryKey() {
+  const uid = (document.body && document.body.dataset && document.body.dataset.userId) || "0";
+  return "glossbook_recent_entries:" + uid;
+}
+
+function getRecentEntries() {
+  try {
+    const raw = localStorage.getItem(getRecentHistoryKey());
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const id = Number(item.id);
+      const word = typeof item.word === "string" ? item.word.trim() : "";
+      if (!id || !word || seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        id,
+        word,
+        context: typeof item.context === "string" ? item.context.trim() : "",
+      });
+      if (out.length >= RECENT_ENTRIES_MAX) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentEntries(items) {
+  try {
+    localStorage.setItem(
+      getRecentHistoryKey(),
+      JSON.stringify(items.slice(0, RECENT_ENTRIES_MAX))
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+  window.dispatchEvent(new CustomEvent("glossbook:recent-changed"));
+}
+
+function recordRecentEntry({ id, word, context = "" } = {}) {
+  const numId = Number(id);
+  const cleanWord = String(word || "").trim();
+  if (!numId || !cleanWord) return;
+  const cleanCtx = String(context || "").trim();
+  const next = [{ id: numId, word: cleanWord, context: cleanCtx }].concat(
+    getRecentEntries().filter((it) => it.id !== numId)
+  );
+  saveRecentEntries(next);
+}
+
+function removeRecentEntry(id) {
+  const numId = Number(id);
+  if (!numId) return;
+  const prev = getRecentEntries();
+  const next = prev.filter((it) => it.id !== numId);
+  if (next.length !== prev.length) {
+    saveRecentEntries(next);
+  }
+}
+
+function updateRecentEntry(id, { word, context } = {}) {
+  const numId = Number(id);
+  if (!numId) return;
+  const prev = getRecentEntries();
+  let changed = false;
+  const next = prev.map((it) => {
+    if (it.id !== numId) return it;
+    changed = true;
+    return {
+      id: it.id,
+      word: typeof word === "string" && word.trim() ? word.trim() : it.word,
+      context: typeof context === "string" ? context.trim() : it.context,
+    };
+  });
+  if (changed) saveRecentEntries(next);
+}
+
+function clearRecentEntries() {
+  try {
+    localStorage.removeItem(getRecentHistoryKey());
+  } catch {
+    // Ignore
+  }
+  window.dispatchEvent(new CustomEvent("glossbook:recent-changed"));
+}
+
 function initQuickSearch() {
   const dialog = document.getElementById("quick-search-dialog");
   const input = document.getElementById("quick-search-input");
@@ -504,9 +597,29 @@ function initQuickSearch() {
     });
   }
 
-  function renderItems(items, query) {
+  function renderItems(items, query, { isRecent = false } = {}) {
     list.textContent = "";
     activeIndex = -1;
+    if (isRecent && items.length) {
+      const headerLi = document.createElement("li");
+      headerLi.className = "quick-search-section";
+      headerLi.setAttribute("role", "presentation");
+      const label = document.createElement("span");
+      label.textContent = uiText("quick_search_recent", null, "Recently viewed");
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "quick-search-clear-btn";
+      clearBtn.textContent = uiText("quick_search_clear_recent", null, "Clear");
+      clearBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        clearRecentEntries();
+        runQuery();
+      });
+      headerLi.appendChild(label);
+      headerLi.appendChild(clearBtn);
+      list.appendChild(headerLi);
+    }
     if (!items.length && !query) {
       const empty = document.createElement("li");
       empty.className = "quick-search-empty";
@@ -560,8 +673,15 @@ function initQuickSearch() {
 
   function runQuery() {
     if (abortController) abortController.abort();
-    abortController = new AbortController();
     const q = input.value.trim();
+    if (!q) {
+      const recent = getRecentEntries();
+      if (recent.length) {
+        renderItems(recent, "", { isRecent: true });
+        return;
+      }
+    }
+    abortController = new AbortController();
     fetchJson("/api/v1/quick-search?q=" + encodeURIComponent(q) + "&limit=12", {
       signal: abortController.signal,
     })
@@ -1450,6 +1570,16 @@ function initEntrySheet(article, { mode = "standalone", onUpdated, onDeleted, on
   const isSplit = mode === "split";
   const listenerOpts = signal ? { signal } : undefined;
 
+  if (entryId) {
+    const rawEntryText = article.dataset.entryText || "";
+    const sepIdx = rawEntryText.lastIndexOf(" - ");
+    const entryContext = sepIdx >= 0 ? rawEntryText.slice(0, sepIdx).trim() : "";
+    const entryWord = (article.dataset.word || "").trim();
+    if (entryWord) {
+      recordRecentEntry({ id: entryId, word: entryWord, context: entryContext });
+    }
+  }
+
   function notifyUpdated(meta) {
     if (typeof onUpdated === "function") {
       onUpdated(Object.assign({ entryId }, meta || {}));
@@ -1459,6 +1589,7 @@ function initEntrySheet(article, { mode = "standalone", onUpdated, onDeleted, on
   }
 
   function notifyDeleted() {
+    removeRecentEntry(entryId);
     if (typeof onDeleted === "function") {
       onDeleted(entryId);
     } else {
@@ -1612,6 +1743,7 @@ function initEntrySheet(article, { mode = "standalone", onUpdated, onDeleted, on
         )
         .then(({ ok, data }) => {
           if (ok) {
+            updateRecentEntry(entryId, { word: data.word, context: data.context });
             showToast(uiText("entry_updated_toast", null, "Saved"));
             notifyUpdated({ action: "edit-entry", word: data.word, context: data.context });
           } else {

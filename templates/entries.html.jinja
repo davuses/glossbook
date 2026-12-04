@@ -98,6 +98,12 @@
     </div>
 </div>
 
+<section class="recent-history-strip" id="recent-history-strip" aria-label="{{ t('entries.recent_aria') }}" hidden>
+    <span class="recent-history-label">{{ t('entries.recent_label') }}</span>
+    <div class="recent-history-chips" id="recent-history-chips"></div>
+    <button type="button" class="recent-history-clear" id="recent-history-clear">{{ t('entries.recent_clear') }}</button>
+</section>
+
 <div class="lexicon-workbench{% if can_split %} is-split{% endif %}" id="lexicon-workbench" data-can-split="{{ 'true' if can_split else 'false' }}">
     <div class="lexicon-list-pane" id="results">
         {% include "_entries_results.html.jinja" %}
@@ -117,7 +123,64 @@
         const workbench = document.getElementById("lexicon-workbench");
         const detailPane = document.getElementById("lexicon-detail-pane");
         const modeToggle = document.getElementById("lexicon-mode-toggle");
+        const recentStrip = document.getElementById("recent-history-strip");
+        const recentChips = document.getElementById("recent-history-chips");
+        const recentClearBtn = document.getElementById("recent-history-clear");
         if (!results) return;
+
+        function renderRecentStrip() {
+            if (!recentStrip || !recentChips || typeof getRecentEntries !== "function") return;
+            const items = getRecentEntries();
+            recentChips.textContent = "";
+            if (!items.length) {
+                recentStrip.hidden = true;
+                return;
+            }
+            items.forEach((item) => {
+                const a = document.createElement("a");
+                a.className = "recent-history-chip";
+                a.href = "/entry/" + encodeURIComponent(item.id);
+                a.dataset.entryId = String(item.id);
+                a.textContent = item.word;
+                if (item.context) a.title = item.context;
+                if (activeEntryId && String(activeEntryId) === String(item.id)) {
+                    a.classList.add("is-current");
+                }
+                recentChips.appendChild(a);
+            });
+            recentStrip.hidden = false;
+        }
+
+        if (recentChips) {
+            recentChips.addEventListener("click", function (event) {
+                const chip = event.target.closest("a.recent-history-chip");
+                if (!chip) return;
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                if (!isSplitVisible()) return;
+                event.preventDefault();
+                const eid = chip.dataset.entryId;
+                const row = document.getElementById(String(eid));
+                if (row) {
+                    selectRow(row, { loadDetail: true, scrollIntoView: true });
+                } else {
+                    const prev = results.querySelector("tr.selected");
+                    if (prev) prev.classList.remove("selected");
+                    loadEntryPartial(eid);
+                }
+            });
+        }
+        if (recentClearBtn) {
+            recentClearBtn.addEventListener("click", function () {
+                if (typeof clearRecentEntries === "function") clearRecentEntries();
+            });
+        }
+        window.addEventListener("glossbook:recent-changed", renderRecentStrip);
+        window.addEventListener("storage", function (event) {
+            if (event.key && event.key.startsWith("glossbook_recent_entries:")) {
+                renderRecentStrip();
+            }
+        });
+        renderRecentStrip();
 
         const canSplit = workbench && workbench.dataset.canSplit === "true" && Boolean(detailPane);
         let activeEntryId = null;

@@ -114,6 +114,26 @@ const STRINGS = {
     usage_already_present: "Already saved in entry",
     usage_append_failed: "Could not add usage: {err}",
     failed: "Failed",
+    settings_popover_label: "Lookup popover",
+    popover_dblclick_select: "Double-click & selection",
+    popover_alt_dblclick: "Alt + double-click",
+    popover_off: "Off",
+    settings_muted_sites: "Muted sites",
+    unmute: "Unmute",
+    tab_onpage: "On Page",
+    rescan_page: "Rescan",
+    onpage_scanning: "Scanning page…",
+    onpage_empty: "None of your saved Glossbook words were found on this page.",
+    onpage_summary_one: "1 saved word on this page",
+    onpage_summary_many: "{n} saved words on this page",
+    onpage_locate: "Locate",
+    onpage_locate_n: "Locate ({i}/{n})",
+    onpage_no_example: "No example",
+    onpage_due: "Due",
+    onpage_struggling: "Struggling",
+    onpage_mastered: "Mastered",
+    onpage_added_usage: "Added ✓",
+    onpage_scan_failed: "Could not scan this page.",
   },
   "zh-CN": {
     inbox: "收集箱",
@@ -230,6 +250,26 @@ const STRINGS = {
     usage_appended: "已添加用例到词条",
     usage_already_present: "该用例已在词条中",
     usage_append_failed: "添加用例失败：{err}",
+    settings_popover_label: "划词查词浮窗",
+    popover_dblclick_select: "双击与划词",
+    popover_alt_dblclick: "Alt + 双击",
+    popover_off: "关闭",
+    settings_muted_sites: "已静音网站",
+    unmute: "取消静音",
+    tab_onpage: "本页词",
+    rescan_page: "重新扫描",
+    onpage_scanning: "正在扫描页面…",
+    onpage_empty: "当前页面未发现你词库中的已有词汇。",
+    onpage_summary_one: "本页发现 1 个词库词汇",
+    onpage_summary_many: "本页发现 {n} 个词库词汇",
+    onpage_locate: "定位",
+    onpage_locate_n: "定位 ({i}/{n})",
+    onpage_no_example: "缺例句",
+    onpage_due: "待复习",
+    onpage_struggling: "易错词",
+    onpage_mastered: "已掌握",
+    onpage_added_usage: "已添加 ✓",
+    onpage_scan_failed: "无法扫描当前页面。",
   },
 };
 
@@ -276,6 +316,12 @@ const state = {
   searchAbortController: null,
   searchLoadedOnce: false,
   searchQuery: "",
+  popoverTrigger: "dblclick_select",
+  mutedHosts: [],
+  onPageMatches: [],
+  onPageOccurrenceIdx: new Map(),
+  onPageAddedIds: new Set(),
+  onPageScanTimer: null,
 };
 
 const els = {
@@ -299,6 +345,9 @@ const els = {
   getTokenLink: document.getElementById("get-token-link"),
   themeSegmented: document.getElementById("theme-segmented"),
   langSelect: document.getElementById("lang-select"),
+  popoverTriggerSelect: document.getElementById("popover-trigger-select"),
+  mutedHostsField: document.getElementById("muted-hosts-field"),
+  mutedHostsList: document.getElementById("muted-hosts-list"),
   saveSettingsBtn: document.getElementById("save-settings-btn"),
   settingsStatus: document.getElementById("settings-status"),
   pageTitle: document.getElementById("page-title"),
@@ -327,13 +376,23 @@ const els = {
   notesTextarea: document.getElementById("notes-textarea"),
   notesStatus: document.getElementById("notes-status"),
   tabBtnWords: document.getElementById("tab-btn-words"),
+  tabBtnOnpage: document.getElementById("tab-btn-onpage"),
   tabBtnNotes: document.getElementById("tab-btn-notes"),
   tabBtnSearch: document.getElementById("tab-btn-search"),
   tabPanelWords: document.getElementById("tab-panel-words"),
+  tabPanelOnpage: document.getElementById("tab-panel-onpage"),
   tabPanelNotes: document.getElementById("tab-panel-notes"),
   tabPanelSearch: document.getElementById("tab-panel-search"),
   wordsNonHttpEmpty: document.getElementById("words-non-http-empty"),
   wordsPageContent: document.getElementById("words-page-content"),
+  onpageCount: document.getElementById("onpage-count"),
+  onpageNonHttpEmpty: document.getElementById("onpage-non-http-empty"),
+  onpagePageContent: document.getElementById("onpage-page-content"),
+  onpageSummary: document.getElementById("onpage-summary"),
+  rescanPageBtn: document.getElementById("rescan-page-btn"),
+  onpageStatus: document.getElementById("onpage-status"),
+  onpageEmpty: document.getElementById("onpage-empty"),
+  onpageList: document.getElementById("onpage-list"),
   notesNonHttpEmpty: document.getElementById("notes-non-http-empty"),
   notesPageContent: document.getElementById("notes-page-content"),
   dictSearchInput: document.getElementById("dict-search-input"),
@@ -441,7 +500,8 @@ function getLocalTimeZone() {
 
 function syncComposerVisibility() {
   if (!els.composerSection) return;
-  els.composerSection.hidden = state.activeTab === "search" || !state.isHttpTab;
+  els.composerSection.hidden =
+    state.activeTab === "search" || state.activeTab === "onpage" || !state.isHttpTab;
 }
 
 function syncReviewBar() {
@@ -552,13 +612,17 @@ function setSettingsOpen(open) {
 
 function setActiveTab(tabName, { automatic = false } = {}) {
   const next =
-    tabName === "notes" || tabName === "search" ? tabName : "words";
+    tabName === "notes" || tabName === "search" || tabName === "onpage"
+      ? tabName
+      : "words";
   state.activeTab = next;
   state.autoSwitchedToSearch = Boolean(automatic && next === "search");
   if (els.tabBtnWords) els.tabBtnWords.setAttribute("aria-selected", String(next === "words"));
+  if (els.tabBtnOnpage) els.tabBtnOnpage.setAttribute("aria-selected", String(next === "onpage"));
   if (els.tabBtnNotes) els.tabBtnNotes.setAttribute("aria-selected", String(next === "notes"));
   if (els.tabBtnSearch) els.tabBtnSearch.setAttribute("aria-selected", String(next === "search"));
   if (els.tabPanelWords) els.tabPanelWords.hidden = next !== "words";
+  if (els.tabPanelOnpage) els.tabPanelOnpage.hidden = next !== "onpage";
   if (els.tabPanelNotes) els.tabPanelNotes.hidden = next !== "notes";
   if (els.tabPanelSearch) els.tabPanelSearch.hidden = next !== "search";
   syncComposerVisibility();
@@ -622,6 +686,7 @@ function applyLanguage() {
     els.langSelect.value = state.langPref;
   }
   document.querySelectorAll("[data-i18n]").forEach((el) => {
+    if (el === els.pageTitle && state.tabId !== null) return;
     const key = el.dataset.i18n;
     if (key) el.textContent = t(key);
   });
@@ -647,6 +712,8 @@ function applyLanguage() {
   syncUpdateBanner();
   syncReviewBar();
   renderItems();
+  renderOnPageMatches();
+  renderMutedHosts();
   if (els.workspace.hidden && state.noticeKind === "not_http") {
     showNotice(t("notice_open_page"), false, "not_http");
   } else if (els.workspace.hidden && state.noticeKind === "no_config") {
@@ -1024,12 +1091,40 @@ async function apiRequest(path, options = {}) {
   return data;
 }
 
+function renderMutedHosts() {
+  if (!els.mutedHostsField || !els.mutedHostsList) return;
+  els.mutedHostsList.replaceChildren();
+  const hosts = Array.isArray(state.mutedHosts) ? state.mutedHosts : [];
+  els.mutedHostsField.hidden = hosts.length === 0;
+  hosts.forEach((host) => {
+    const li = document.createElement("li");
+    li.className = "sp-muted-host-item";
+    const span = document.createElement("span");
+    span.textContent = host;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sp-link-btn";
+    btn.textContent = t("unmute");
+    btn.addEventListener("click", async () => {
+      const next = state.mutedHosts.filter((h) => h !== host);
+      state.mutedHosts = next;
+      await chrome.storage.local.set({ mutedHosts: next });
+      renderMutedHosts();
+    });
+    li.appendChild(span);
+    li.appendChild(btn);
+    els.mutedHostsList.appendChild(li);
+  });
+}
+
 async function loadSettings() {
   const stored = await chrome.storage.local.get([
     "serverUrl",
     "apiToken",
     "langPref",
     "themePref",
+    "popoverTrigger",
+    "mutedHosts",
   ]);
   state.serverUrl = cleanServerUrl(stored.serverUrl || "");
   state.apiToken = (stored.apiToken || "").trim();
@@ -1039,9 +1134,19 @@ async function loadSettings() {
     stored.themePref === "light" || stored.themePref === "dark"
       ? stored.themePref
       : "auto";
+  state.popoverTrigger =
+    stored.popoverTrigger === "alt_dblclick" || stored.popoverTrigger === "off"
+      ? stored.popoverTrigger
+      : "dblclick_select";
+  state.mutedHosts = Array.isArray(stored.mutedHosts)
+    ? stored.mutedHosts.filter((h) => typeof h === "string" && h.trim())
+    : [];
   applyTheme(themePref);
   els.serverUrlInput.value = state.serverUrl;
   els.apiTokenInput.value = state.apiToken;
+  if (els.popoverTriggerSelect) {
+    els.popoverTriggerSelect.value = state.popoverTrigger;
+  }
   if (els.extVersionBadge) {
     const ver = getLocalExtensionVersion();
     els.extVersionBadge.textContent = ver ? "v" + ver : "";
@@ -1057,7 +1162,14 @@ async function saveSettings() {
   const serverUrl = cleanServerUrl(els.serverUrlInput.value);
   const apiToken = els.apiTokenInput.value.trim();
   const langPref = els.langSelect ? els.langSelect.value : state.langPref;
+  const popoverTrigger = els.popoverTriggerSelect
+    ? els.popoverTriggerSelect.value
+    : state.popoverTrigger;
   state.langPref = langPref === "en" || langPref === "zh-CN" ? langPref : "auto";
+  state.popoverTrigger =
+    popoverTrigger === "alt_dblclick" || popoverTrigger === "off"
+      ? popoverTrigger
+      : "dblclick_select";
   applyTheme(state.themePref);
   applyLanguage();
   if (!isHttpUrl(serverUrl)) {
@@ -1075,6 +1187,7 @@ async function saveSettings() {
     apiToken,
     langPref: state.langPref,
     themePref: state.themePref,
+    popoverTrigger: state.popoverTrigger,
   });
   syncServerLinks();
   setStatus(els.settingsStatus, t("testing"));
@@ -1696,8 +1809,14 @@ async function renderLookupIntoBox(
       });
     }
 
-    if (data.senses && data.senses.length) {
-      data.senses.slice(0, 4).forEach((sense) => {
+    const dictSenses = Array.isArray(data.dictionary_senses)
+      ? data.dictionary_senses
+      : [];
+    const thesSenses = Array.isArray(data.senses) ? data.senses : [];
+    const primarySenses = dictSenses.length > 0 ? dictSenses : thesSenses;
+
+    if (primarySenses.length) {
+      primarySenses.slice(0, 4).forEach((sense) => {
         const div = document.createElement("div");
         div.className = "sp-lookup-sense";
 
@@ -1736,10 +1855,32 @@ async function renderLookupIntoBox(
         }
         box.appendChild(div);
       });
-    } else if (data.thesaurus_error) {
+
+      if (dictSenses.length > 0 && thesSenses.length > 0) {
+        const flatSyns = [];
+        const synSeen = new Set();
+        for (const ts of thesSenses) {
+          for (const syn of ts.synonyms || []) {
+            const k = String(syn).toLowerCase();
+            if (k && !synSeen.has(k)) {
+              synSeen.add(k);
+              flatSyns.push(syn);
+              if (flatSyns.length >= 8) break;
+            }
+          }
+          if (flatSyns.length >= 8) break;
+        }
+        if (flatSyns.length > 0) {
+          const synDiv = document.createElement("div");
+          synDiv.className = "sp-lookup-sense sp-lookup-syns";
+          synDiv.textContent = t("synonyms_prefix") + flatSyns.join(", ");
+          box.appendChild(synDiv);
+        }
+      }
+    } else if (data.dictionary_error || data.thesaurus_error) {
       const errEl = document.createElement("div");
       errEl.className = "sp-status is-error";
-      errEl.textContent = data.thesaurus_error;
+      errEl.textContent = data.dictionary_error || data.thesaurus_error;
       box.appendChild(errEl);
     } else if (!data.existing_entries || !data.existing_entries.length) {
       const empty = document.createElement("div");
@@ -1827,8 +1968,276 @@ function syncNonHttpPanels() {
   const isHttp = state.isHttpTab;
   if (els.wordsNonHttpEmpty) els.wordsNonHttpEmpty.hidden = isHttp;
   if (els.wordsPageContent) els.wordsPageContent.hidden = !isHttp;
+  if (els.onpageNonHttpEmpty) els.onpageNonHttpEmpty.hidden = isHttp;
+  if (els.onpagePageContent) els.onpagePageContent.hidden = !isHttp;
   if (els.notesNonHttpEmpty) els.notesNonHttpEmpty.hidden = isHttp;
   if (els.notesPageContent) els.notesPageContent.hidden = !isHttp;
+}
+
+function renderOnPageMatches() {
+  if (!els.onpageList) return;
+  els.onpageList.replaceChildren();
+  const matches = Array.isArray(state.onPageMatches) ? state.onPageMatches : [];
+  if (els.onpageCount) {
+    els.onpageCount.textContent = matches.length ? `(${matches.length})` : "";
+  }
+  if (els.onpageSummary) {
+    els.onpageSummary.textContent =
+      matches.length === 1
+        ? t("onpage_summary_one")
+        : matches.length > 1
+        ? t("onpage_summary_many", { n: matches.length })
+        : "";
+  }
+  if (els.onpageEmpty) {
+    els.onpageEmpty.hidden = !state.isHttpTab || matches.length > 0;
+  }
+
+  matches.forEach((match) => {
+    const li = document.createElement("li");
+    li.className = "sp-onpage-item";
+    li.dataset.entryId = String(match.id);
+
+    const head = document.createElement("div");
+    head.className = "sp-onpage-head";
+
+    const wordLink = document.createElement("a");
+    wordLink.className = "sp-onpage-word";
+    wordLink.href = `${state.serverUrl}/entry/${encodeURIComponent(match.id)}`;
+    wordLink.target = "_blank";
+    wordLink.rel = "noopener noreferrer";
+    wordLink.textContent = match.word;
+    head.appendChild(wordLink);
+
+    if (match.count > 1) {
+      const occ = document.createElement("span");
+      occ.className = "sp-onpage-occ";
+      occ.textContent = `×${match.count}`;
+      head.appendChild(occ);
+    }
+
+    if (!match.has_example && !state.onPageAddedIds.has(match.id)) {
+      const badge = document.createElement("span");
+      badge.className = "sp-onpage-badge";
+      badge.textContent = t("onpage_no_example");
+      head.appendChild(badge);
+    }
+    if (match.srs_status === "due") {
+      const badge = document.createElement("span");
+      badge.className = "sp-onpage-badge sp-onpage-badge--warn";
+      badge.textContent = t("onpage_due");
+      head.appendChild(badge);
+    } else if (match.srs_status === "struggling") {
+      const badge = document.createElement("span");
+      badge.className = "sp-onpage-badge sp-onpage-badge--warn";
+      badge.textContent = t("onpage_struggling");
+      head.appendChild(badge);
+    } else if (match.srs_status === "mastered") {
+      const badge = document.createElement("span");
+      badge.className = "sp-onpage-badge sp-onpage-badge--muted";
+      badge.textContent = t("onpage_mastered");
+      head.appendChild(badge);
+    }
+
+    li.appendChild(head);
+
+    if (match.definition_preview) {
+      const defP = document.createElement("p");
+      defP.className = "sp-onpage-def";
+      defP.textContent = match.definition_preview;
+      li.appendChild(defP);
+    }
+
+    const activeIdx = state.onPageOccurrenceIdx.get(match.id) || 0;
+    const activeSentence =
+      (match.sentences && match.sentences[activeIdx % match.sentences.length]) || "";
+    const sentP = document.createElement("p");
+    sentP.className = "sp-onpage-sentence";
+    sentP.textContent = activeSentence;
+    if (activeSentence) li.appendChild(sentP);
+
+    const actions = document.createElement("div");
+    actions.className = "sp-onpage-actions";
+
+    const locateBtn = document.createElement("button");
+    locateBtn.type = "button";
+    locateBtn.className = "sp-btn";
+    locateBtn.textContent =
+      match.count > 1
+        ? t("onpage_locate_n", { i: (activeIdx % match.count) + 1, n: match.count })
+        : t("onpage_locate");
+    locateBtn.addEventListener("click", async () => {
+      const nextIdx = state.onPageOccurrenceIdx.get(match.id) || 0;
+      try {
+        const resp = await chrome.runtime.sendMessage({
+          type: "locatePageWord",
+          entryId: match.id,
+          occurrenceIndex: nextIdx,
+          tabId: state.tabId,
+          windowId: state.windowId,
+        });
+        if (resp && resp.ok) {
+          const total = resp.total || match.count || 1;
+          const shownIdx = resp.index || 0;
+          state.onPageOccurrenceIdx.set(match.id, (shownIdx + 1) % total);
+          if (resp.sentence) {
+            sentP.textContent = resp.sentence;
+            if (!sentP.isConnected) li.insertBefore(sentP, actions);
+          }
+          if (total > 1) {
+            locateBtn.textContent = t("onpage_locate_n", {
+              i: shownIdx + 1,
+              n: total,
+            });
+          }
+        }
+      } catch {
+        // Ignore if tab is unavailable
+      }
+    });
+    actions.appendChild(locateBtn);
+
+    if (activeSentence) {
+      const addUsageBtn = document.createElement("button");
+      addUsageBtn.type = "button";
+      addUsageBtn.className = "sp-pill sp-pill-btn";
+      const alreadyAdded = state.onPageAddedIds.has(match.id);
+      addUsageBtn.textContent = alreadyAdded
+        ? t("onpage_added_usage")
+        : t("append_usage");
+      addUsageBtn.disabled = alreadyAdded;
+      addUsageBtn.addEventListener("click", async () => {
+        const sentenceToAdd = (sentP.textContent || activeSentence || "").trim();
+        if (!sentenceToAdd || addUsageBtn.disabled) return;
+        addUsageBtn.disabled = true;
+        addUsageBtn.textContent = t("appending_usage");
+        try {
+          const data = await apiRequest(
+            `/api/v1/entries/${encodeURIComponent(match.id)}/append-usage`,
+            {
+              method: "POST",
+              body: JSON.stringify({ sentence: sentenceToAdd }),
+            }
+          );
+          state.onPageAddedIds.add(match.id);
+          match.has_example = true;
+          chrome.runtime.sendMessage({ type: "invalidateHeadwordsCache" }, () => {
+            void chrome.runtime.lastError;
+          });
+          addUsageBtn.textContent =
+            data && data.status === "already_present"
+              ? t("usage_already_present")
+              : t("onpage_added_usage");
+        } catch (err) {
+          addUsageBtn.disabled = false;
+          addUsageBtn.textContent = t("append_usage");
+          setStatus(els.onpageStatus, t("usage_append_failed", { err: err.message }), true);
+          if (els.onpageStatus) els.onpageStatus.hidden = false;
+        }
+      });
+      actions.appendChild(addUsageBtn);
+    }
+
+    li.appendChild(actions);
+    els.onpageList.appendChild(li);
+  });
+}
+
+async function scanActivePageForWords({ forceIndex = false } = {}) {
+  if (!hasConfig() || !state.isHttpTab || !state.tabId) return;
+  const gen = state.loadGeneration;
+  if (els.onpageStatus) {
+    els.onpageStatus.hidden = false;
+    setStatus(els.onpageStatus, t("onpage_scanning"));
+  }
+  try {
+    const idxResp = await chrome.runtime.sendMessage({
+      type: "getHeadwordsIndex",
+      force: forceIndex,
+    });
+    if (gen !== state.loadGeneration) return;
+    if (!idxResp || !idxResp.ok || !Array.isArray(idxResp.items)) {
+      if (els.onpageStatus) {
+        setStatus(els.onpageStatus, t("onpage_scan_failed"), true);
+      }
+      return;
+    }
+
+    const indexItems = idxResp.items;
+    if (!indexItems.length) {
+      state.onPageMatches = [];
+      if (els.onpageStatus) els.onpageStatus.hidden = true;
+      renderOnPageMatches();
+      return;
+    }
+
+    const byId = new Map();
+    const orderById = new Map();
+    const compactEntries = [];
+    indexItems.forEach((it, idx) => {
+      if (it && it.id && it.word) {
+        byId.set(it.id, it);
+        orderById.set(it.id, idx);
+        compactEntries.push([it.id, it.word]);
+      }
+    });
+
+    const scanResp = await chrome.runtime.sendMessage({
+      type: "scanPageHeadwords",
+      entries: compactEntries,
+      tabId: state.tabId,
+      windowId: state.windowId,
+    });
+    if (gen !== state.loadGeneration) return;
+    if (!scanResp || !scanResp.ok) {
+      if (els.onpageStatus) {
+        setStatus(els.onpageStatus, t("onpage_scan_failed"), true);
+      }
+      return;
+    }
+
+    const rawMatches = Array.isArray(scanResp.matches) ? scanResp.matches : [];
+    const joined = [];
+    for (const m of rawMatches) {
+      const meta = byId.get(m.entryId);
+      if (!meta) continue;
+      joined.push({
+        id: meta.id,
+        word: meta.word,
+        has_example: Boolean(meta.has_example),
+        srs_status: meta.srs_status || "",
+        lapses: meta.lapses || 0,
+        definition_preview: meta.definition_preview || "",
+        count: m.count || 1,
+        sentences: Array.isArray(m.sentences) ? m.sentences : [],
+        _order: orderById.get(meta.id) ?? 999999,
+      });
+    }
+    joined.sort((a, b) => a._order - b._order);
+    state.onPageMatches = joined.slice(0, 50);
+    state.onPageOccurrenceIdx.clear();
+    if (els.onpageStatus) {
+      setStatus(els.onpageStatus, "");
+      els.onpageStatus.hidden = true;
+    }
+    renderOnPageMatches();
+  } catch {
+    if (gen === state.loadGeneration && els.onpageStatus) {
+      setStatus(els.onpageStatus, t("onpage_scan_failed"), true);
+    }
+  }
+}
+
+function scheduleOnPageScan(delayMs = 450, { forceIndex = false } = {}) {
+  if (state.onPageScanTimer) {
+    clearTimeout(state.onPageScanTimer);
+    state.onPageScanTimer = null;
+  }
+  if (!hasConfig() || !state.isHttpTab) return;
+  state.onPageScanTimer = setTimeout(() => {
+    state.onPageScanTimer = null;
+    scanActivePageForWords({ forceIndex });
+  }, delayMs);
 }
 
 function renderDictSearchResults(items) {
@@ -1932,6 +2341,14 @@ async function loadPageForTab(tab) {
   state.items = [];
   state.itemErrors.clear();
   state.selectedIds.clear();
+  state.onPageMatches = [];
+  state.onPageOccurrenceIdx.clear();
+  state.onPageAddedIds.clear();
+  if (state.onPageScanTimer) {
+    clearTimeout(state.onPageScanTimer);
+    state.onPageScanTimer = null;
+  }
+  renderOnPageMatches();
   els.jotWord.value = "";
   els.jotContext.value = "";
   els.jotLookupBox.hidden = true;
@@ -2009,6 +2426,7 @@ async function loadPageForTab(tab) {
     state.notesDirty = false;
     state.pendingSavePayload = null;
     renderItems();
+    scheduleOnPageScan(450);
   } catch (err) {
     if (err.name === "AbortError" || gen !== state.loadGeneration) return;
     showNotice(t("notice_load_failed", { err: err.message }), true);
@@ -2122,6 +2540,21 @@ if (els.langSelect) {
     state.langPref = nextPref === "en" || nextPref === "zh-CN" ? nextPref : "auto";
     chrome.storage.local.set({ langPref: state.langPref });
     applyLanguage();
+  });
+}
+
+if (els.popoverTriggerSelect) {
+  els.popoverTriggerSelect.addEventListener("change", () => {
+    const val = els.popoverTriggerSelect.value;
+    state.popoverTrigger =
+      val === "alt_dblclick" || val === "off" ? val : "dblclick_select";
+    chrome.storage.local.set({ popoverTrigger: state.popoverTrigger });
+  });
+}
+
+if (els.rescanPageBtn) {
+  els.rescanPageBtn.addEventListener("click", () => {
+    scanActivePageForWords({ forceIndex: true });
   });
 }
 
@@ -2380,6 +2813,7 @@ if (els.dictSearchInput) {
 
 const tabOrder = [
   { name: "words", btn: els.tabBtnWords },
+  { name: "onpage", btn: els.tabBtnOnpage },
   { name: "notes", btn: els.tabBtnNotes },
   { name: "search", btn: els.tabBtnSearch },
 ].filter((entry) => Boolean(entry.btn));
@@ -2417,9 +2851,24 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (state.windowId !== null && tab.windowId !== state.windowId) return;
   if (changeInfo.url) {
     loadPageForTab(tab);
+  } else if (changeInfo.status === "complete" && tabId === state.tabId) {
+    scheduleOnPageScan(350);
   } else if (changeInfo.title && tabId === state.tabId) {
     state.title = changeInfo.title;
     els.pageTitle.textContent = changeInfo.title;
+  }
+});
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (!message || message.type !== "glossbookDataChanged") return;
+  if (!state.initialized) return;
+  fetchSummary({ force: true });
+  if (message.url && state.rawUrl && samePageUrl(message.url, state.rawUrl)) {
+    if (message.kind === "jot" || message.kind === "promote") {
+      refreshActiveTab();
+    } else if (message.kind === "append_usage") {
+      scheduleOnPageScan(250, { forceIndex: true });
+    }
   }
 });
 
@@ -2453,6 +2902,20 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       if (normalizedLang !== state.langPref) {
         state.langPref = normalizedLang;
         applyLanguage();
+      }
+    }
+    if (changes.mutedHosts) {
+      state.mutedHosts = Array.isArray(changes.mutedHosts.newValue)
+        ? changes.mutedHosts.newValue
+        : [];
+      renderMutedHosts();
+    }
+    if (changes.popoverTrigger) {
+      const val = changes.popoverTrigger.newValue;
+      state.popoverTrigger =
+        val === "alt_dblclick" || val === "off" ? val : "dblclick_select";
+      if (els.popoverTriggerSelect) {
+        els.popoverTriggerSelect.value = state.popoverTrigger;
       }
     }
   }

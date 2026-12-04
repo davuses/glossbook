@@ -18,6 +18,7 @@ os.environ.setdefault("DICTIONARY_HTTPS_ONLY", "true")
 
 import auth  # noqa: E402
 import database  # noqa: E402
+import dictionary_api  # noqa: E402
 from main import app  # noqa: E402
 import thesaurus  # noqa: E402
 import utils  # noqa: E402
@@ -37,10 +38,12 @@ def isolated_db(monkeypatch, tmp_path):
         admin_password_hash=os.environ["DICTIONARY_ADMIN_PASSWORD_HASH"],
         target_engine=test_engine,
     )
+    monkeypatch.setattr(utils, "get_mw_dictionary_api_key", lambda: "")
     auth.clear_all_rate_limits()
     utils.invalidate_words_cache()
     utils.invalidate_quiz_pool_cache()
     thesaurus.fetch_thesaurus_senses.cache_clear()
+    dictionary_api.fetch_dictionary_senses.cache_clear()
     try:
         yield test_engine
     finally:
@@ -48,6 +51,7 @@ def isolated_db(monkeypatch, tmp_path):
         utils.invalidate_words_cache()
         utils.invalidate_quiz_pool_cache()
         thesaurus.fetch_thesaurus_senses.cache_clear()
+        dictionary_api.fetch_dictionary_senses.cache_clear()
         test_engine.dispose()
 
 

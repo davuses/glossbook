@@ -44,11 +44,12 @@ from database import (
     db_get_review_states_by_entry,
     db_get_review_states_for_mode,
 )
+from dictionary_api import fetch_dictionary_senses, lookup_dictionary
 from thesaurus import ThesaurusSense, fetch_thesaurus_senses, lookup_thesaurus
 
 
 ENTRY_TEXT_SEPARATOR = " - "
-EXTENSION_VERSION = "1.2.0"
+EXTENSION_VERSION = "1.3.0"
 
 
 def parse_entry_text(text: str) -> tuple[str, str]:
@@ -1676,6 +1677,18 @@ def get_mw_thesaurus_api_key() -> str:
     return api_key
 
 
+@lru_cache
+def get_mw_dictionary_api_key() -> str:
+    try:
+        config = _load_app_config()
+    except RuntimeError:
+        return ""
+    api_key = config.get("mw_dictionary_api_key", "")
+    if not isinstance(api_key, str):
+        raise RuntimeError("mw_dictionary_api_key in config.toml must be a string")
+    return api_key
+
+
 def safe_path_note(subpath: str) -> Path:
     """Ensure subpath is within the configured notes directory to avoid directory traversal."""
     notes_dir = get_notes_dir()
@@ -1745,6 +1758,10 @@ def clear_thesaurus_cache() -> None:
     fetch_thesaurus_senses.cache_clear()
 
 
+def clear_dictionary_cache() -> None:
+    fetch_dictionary_senses.cache_clear()
+
+
 def get_thesaurus_senses(word: str) -> list[ThesaurusSense]:
     return list(lookup_thesaurus(word, get_mw_thesaurus_api_key()))
 
@@ -1757,6 +1774,22 @@ def get_thesaurus_senses_plain(word: str) -> tuple[dict[str, object], ...]:
             "part_of_speech": sense.part_of_speech,
             "meaning": sense.meaning,
             "synonyms": list(sense.synonyms),
+        }
+        for sense in senses
+    )
+
+
+def get_dictionary_senses_plain(word: str) -> tuple[dict[str, object], ...]:
+    """Plain-text MW Collegiate dictionary senses for JSON API consumers."""
+    api_key = get_mw_dictionary_api_key()
+    if not api_key.strip():
+        return ()
+    senses = lookup_dictionary(word, api_key)
+    return tuple(
+        {
+            "part_of_speech": sense.part_of_speech,
+            "meaning": sense.meaning,
+            "headword": sense.headword,
         }
         for sense in senses
     )

@@ -1,6 +1,8 @@
 const DUE_BADGE_ALARM = "glossbook-due-badge";
 const DUE_BADGE_PERIOD_MINUTES = 15;
 const DUE_BADGE_BG = "#0F6B56";
+const HEADWORDS_CACHE_KEY = "headwordsCache";
+const HEADWORDS_CACHE_TTL_MS = 10 * 60 * 1000;
 
 function getLocalTimeZone() {
   try {
@@ -111,9 +113,118 @@ if (chrome.alarms) {
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
   if (changes.serverUrl || changes.apiToken) {
+    chrome.storage.local.remove(HEADWORDS_CACHE_KEY).catch(() => {});
     refreshDueBadge();
   }
 });
+
+async function getStoredAuth() {
+  const stored = await chrome.storage.local.get([
+    "serverUrl",
+    "apiToken",
+    "popoverTrigger",
+    "mutedHosts",
+    "themePref",
+    "langPref",
+  ]);
+  const serverUrl = (stored.serverUrl || "").trim().replace(/\/+$/, "");
+  const apiToken = (stored.apiToken || "").trim();
+  const popoverTrigger =
+    stored.popoverTrigger === "alt_dblclick" || stored.popoverTrigger === "off"
+      ? stored.popoverTrigger
+      : "dblclick_select";
+  const mutedHosts = Array.isArray(stored.mutedHosts)
+    ? stored.mutedHosts.filter((h) => typeof h === "string" && h.trim())
+    : [];
+  const themePref =
+    stored.themePref === "light" || stored.themePref === "dark"
+      ? stored.themePref
+      : "auto";
+  const langPref =
+    stored.langPref === "en" || stored.langPref === "zh-CN"
+      ? stored.langPref
+      : "auto";
+  return { serverUrl, apiToken, popoverTrigger, mutedHosts, themePref, langPref };
+}
+
+async function authedApiFetch(path, options = {}) {
+  const { serverUrl, apiToken } = await getStoredAuth();
+  if (!serverUrl || !apiToken) {
+    throw new Error("Glossbook extension is not configured.");
+  }
+  const headers = Object.assign(
+    {
+      Accept: "application/json",
+      Authorization: `Bearer ${apiToken}`,
+    },
+    options.headers || {}
+  );
+  if (options.body && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  const signal =
+    options.signal ||
+    (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(15000)
+      : undefined);
+  const resp = await fetch(`${serverUrl}${path}`, Object.assign({ cache: "no-store" }, options, { headers, signal }));
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
+  }
+  if (!resp.ok) {
+    const detail = (data && data.detail) || `HTTP ${resp.status}`;
+    throw new Error(detail);
+  }
+  return { data, serverUrl };
+}
+
+function notifyDataChanged(kind, url = "") {
+  try {
+    chrome.runtime.sendMessage(
+      { type: "glossbookDataChanged", kind, url },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+  } catch {
+    // Side panel may not be open
+  }
+}
+
+async function sendToTabWithInjection(tabId, payload) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, payload);
+  } catch {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["content.js"],
+    });
+    return await chrome.tabs.sendMessage(tabId, payload);
+  }
+}
+
+async function markCachedHeadwordHasExample(entryId) {
+  try {
+    const stored = await chrome.storage.local.get(HEADWORDS_CACHE_KEY);
+    const cache = stored[HEADWORDS_CACHE_KEY];
+    if (!cache || !Array.isArray(cache.items)) return;
+    let changed = false;
+    for (const item of cache.items) {
+      if (item && item.id === entryId && !item.has_example) {
+        item.has_example = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await chrome.storage.local.set({ [HEADWORDS_CACHE_KEY]: cache });
+    }
+  } catch {
+    // Non-fatal cache update
+  }
+}
 
 async function extractPageCapture(hintWord = "") {
   const host = window.location.hostname.toLowerCase();
@@ -515,8 +626,9 @@ chrome.commands.onCommand.addListener((command, tab) => {
   captureTabAndStore(tab);
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
+  if (sender && sender.id && sender.id !== chrome.runtime.id) return false;
 
   if (message.type === "syncBadge") {
     (async () => {
@@ -525,6 +637,241 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse({ ok: true });
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "getPopupConfig") {
+    (async () => {
+      try {
+        const cfg = await getStoredAuth();
+        sendResponse({
+          ok: true,
+          configured: Boolean(cfg.serverUrl && cfg.apiToken),
+          serverUrl: cfg.serverUrl,
+          popoverTrigger: cfg.popoverTrigger,
+          mutedHosts: cfg.mutedHosts,
+          themePref: cfg.themePref,
+          langPref: cfg.langPref,
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "muteHost") {
+    (async () => {
+      try {
+        const host = String(message.host || "").trim().toLowerCase();
+        if (!host) {
+          sendResponse({ ok: false, error: "Invalid host" });
+          return;
+        }
+        const cfg = await getStoredAuth();
+        const set = new Set(cfg.mutedHosts.map((h) => h.toLowerCase()));
+        if (message.muted === false) set.delete(host);
+        else set.add(host);
+        const next = Array.from(set).sort();
+        await chrome.storage.local.set({ mutedHosts: next });
+        sendResponse({ ok: true, mutedHosts: next });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "popupLookup") {
+    (async () => {
+      try {
+        const word = String(message.word || "").trim();
+        if (!word) {
+          sendResponse({ ok: false, error: "Word is empty" });
+          return;
+        }
+        const { data, serverUrl } = await authedApiFetch(
+          `/api/v1/lookup?word=${encodeURIComponent(word)}&include_preview=true`
+        );
+        sendResponse({ ok: true, data, serverUrl });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "popupAiExplain") {
+    (async () => {
+      try {
+        const word = String(message.word || "").trim();
+        const context = String(message.context || "").trim();
+        const lang = String(message.lang || "").trim();
+        const { data } = await authedApiFetch("/api/v1/ai/define", {
+          method: "POST",
+          body: JSON.stringify({ word, context, compact: true, lang }),
+        });
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "popupJot" || message.type === "popupJotAndAdd") {
+    (async () => {
+      try {
+        const url = (sender && sender.tab && sender.tab.url) || "";
+        const title = (sender && sender.tab && sender.tab.title) || "";
+        if (!/^https?:\/\//i.test(url)) {
+          sendResponse({ ok: false, error: "Unsupported page URL." });
+          return;
+        }
+        const word = String(message.word || "").trim();
+        const context = String(message.context || "").trim();
+        const definitionText = String(message.definitionText || "").trim();
+        const { data: created } = await authedApiFetch("/api/v1/page-note/items", {
+          method: "POST",
+          body: JSON.stringify({
+            url,
+            title,
+            word,
+            context,
+            definition_text: definitionText,
+          }),
+        });
+        if (message.type === "popupJotAndAdd" && created && created.item && created.item.id) {
+          const { data: promoted } = await authedApiFetch("/api/v1/page-note/promote", {
+            method: "POST",
+            body: JSON.stringify({ item_ids: [created.item.id] }),
+          });
+          await chrome.storage.local.remove(HEADWORDS_CACHE_KEY).catch(() => {});
+          refreshDueBadge();
+          notifyDataChanged("promote", url);
+          sendResponse({ ok: true, item: created.item, promoted });
+          return;
+        }
+        notifyDataChanged("jot", url);
+        sendResponse({ ok: true, item: created && created.item });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "popupAppendUsage") {
+    (async () => {
+      try {
+        const entryId = Number(message.entryId);
+        const sentence = String(message.sentence || "").trim();
+        if (!entryId || !sentence) {
+          sendResponse({ ok: false, error: "Missing entryId or sentence" });
+          return;
+        }
+        const { data } = await authedApiFetch(
+          `/api/v1/entries/${encodeURIComponent(entryId)}/append-usage`,
+          {
+            method: "POST",
+            body: JSON.stringify({ sentence }),
+          }
+        );
+        await markCachedHeadwordHasExample(entryId);
+        const url = (sender && sender.tab && sender.tab.url) || "";
+        notifyDataChanged("append_usage", url);
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "getHeadwordsIndex") {
+    (async () => {
+      try {
+        const { serverUrl, apiToken } = await getStoredAuth();
+        if (!serverUrl || !apiToken) {
+          sendResponse({ ok: false, error: "Not configured" });
+          return;
+        }
+        if (!message.force) {
+          const stored = await chrome.storage.local.get(HEADWORDS_CACHE_KEY);
+          const cache = stored[HEADWORDS_CACHE_KEY];
+          if (
+            cache &&
+            cache.serverUrl === serverUrl &&
+            Array.isArray(cache.items) &&
+            Date.now() - (cache.fetchedAt || 0) < HEADWORDS_CACHE_TTL_MS
+          ) {
+            sendResponse({ ok: true, items: cache.items, cached: true });
+            return;
+          }
+        }
+        const { data } = await authedApiFetch("/api/v1/headwords-index");
+        const items = Array.isArray(data && data.items) ? data.items : [];
+        await chrome.storage.local.set({
+          [HEADWORDS_CACHE_KEY]: {
+            serverUrl,
+            fetchedAt: Date.now(),
+            items,
+          },
+        });
+        sendResponse({ ok: true, items, cached: false });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "invalidateHeadwordsCache") {
+    (async () => {
+      await chrome.storage.local.remove(HEADWORDS_CACHE_KEY).catch(() => {});
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === "scanPageHeadwords") {
+    (async () => {
+      try {
+        const tab = await resolveTargetTab(message);
+        if (!tab || !tab.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+          sendResponse({ ok: false, error: "Active tab is not an HTTP(S) page." });
+          return;
+        }
+        const resp = await sendToTabWithInjection(tab.id, {
+          type: "scanPageHeadwords",
+          entries: Array.isArray(message.entries) ? message.entries : [],
+        });
+        sendResponse(resp || { ok: false, error: "No response from page." });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "locatePageWord") {
+    (async () => {
+      try {
+        const tab = await resolveTargetTab(message);
+        if (!tab || !tab.id) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const resp = await sendToTabWithInjection(tab.id, {
+          type: "locatePageWord",
+          entryId: message.entryId,
+          occurrenceIndex: message.occurrenceIndex || 0,
+        });
+        sendResponse(resp || { ok: false });
+      } catch {
+        sendResponse({ ok: false });
       }
     })();
     return true;

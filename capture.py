@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 import urllib.parse
@@ -27,11 +28,14 @@ from database import (
     UserRecord,
     db_add_capture_item,
     db_append_capture_usage,
+    db_append_entry_usage,
     db_clear_promoted_items,
     db_count_pending_capture_items,
     db_delete_capture_item,
     db_delete_page_note,
     db_get_entries_by_ids,
+    db_get_entries_has_example_by_ids,
+    db_get_headwords_index,
     db_get_page_note_by_url,
     db_get_primary_definitions_by_entry_ids,
     db_get_review_progress,
@@ -44,6 +48,7 @@ from utils import (
     EXTENSION_VERSION,
     count_due_reviews,
     get_all_words,
+    get_dictionary_senses_plain,
     get_due_review_summary,
     get_IPA,
     get_IPA_batch,
@@ -94,6 +99,10 @@ class PromoteItemsRequest(BaseModel):
 
 class AppendUsageRequest(BaseModel):
     entry_id: int = Field(..., ge=1)
+
+
+class EntryAppendUsageRequest(BaseModel):
+    sentence: str = Field(..., min_length=1, max_length=1000)
 
 
 class ClearPromotedRequest(BaseModel):
@@ -391,10 +400,103 @@ def append_capture_usage(
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
+@api_router.post(
+    "/entries/{entry_id}/append-usage", response_class=JSONResponse
+)
+def append_entry_usage(
+    entry_id: int,
+    payload: EntryAppendUsageRequest,
+    current_user: UserRecord = Depends(require_api_user),
+):
+    result = db_append_entry_usage(
+        current_user.id, entry_id, payload.sentence, parse_entry_text
+    )
+    status = result.get("status")
+    if status == "entry_not_found":
+        raise HTTPException(status_code=404, detail="Entry not found")
+    if status == "empty_context":
+        raise HTTPException(
+            status_code=400,
+            detail="Sentence cannot be empty.",
+        )
+    if status == "appended":
+        invalidate_quiz_pool_cache(current_user.id)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+def _headword_priority_key(item: dict[str, object]) -> tuple[int, int, int]:
+    has_example = bool(item.get("has_example"))
+    srs = str(item.get("srs_status") or "")
+    lapses = int(item.get("lapses") or 0)
+    if not has_example and srs in ("due", "struggling"):
+        tier = 0
+    elif not has_example:
+        tier = 1
+    elif srs == "due":
+        tier = 2
+    elif srs == "struggling":
+        tier = 3
+    elif srs == "mastered":
+        tier = 5
+    else:
+        tier = 4
+    return (tier, -lapses, -int(item.get("id") or 0))
+
+
+@api_router.get("/headwords-index", response_class=JSONResponse)
+def get_headwords_index(
+    current_user: UserRecord = Depends(require_api_user),
+):
+    now_ts = int(time.time())
+    raw_rows = db_get_headwords_index(current_user.id, now=now_ts)
+    if not raw_rows:
+        return JSONResponse(
+            {"generated_at": now_ts, "items": []},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    entry_ids = [int(row["id"]) for row in raw_rows]
+    defs_by_id = db_get_primary_definitions_by_entry_ids(current_user.id, entry_ids)
+
+    items: list[dict[str, object]] = []
+    for row in raw_rows:
+        eid = int(row["id"])
+        _, word = parse_entry_text(str(row["text"]))
+        if not word:
+            continue
+        raw_def = defs_by_id.get(eid, "")
+        def_preview = ""
+        if raw_def:
+            plain = " ".join(
+                normalize_pronoun_casing(strip_markdown_to_plain(raw_def)).split()
+            )
+            if len(plain) > 120:
+                plain = plain[:117].rstrip() + "…"
+            def_preview = plain
+        items.append(
+            {
+                "id": eid,
+                "word": word,
+                "has_example": bool(row["has_example"]),
+                "srs_status": str(row["srs_status"] or ""),
+                "lapses": int(row["lapses"] or 0),
+                "definition_preview": def_preview,
+            }
+        )
+
+    items.sort(key=_headword_priority_key)
+    return JSONResponse(
+        {"generated_at": now_ts, "items": items},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @api_router.get("/lookup", response_class=JSONResponse)
-def lookup_word(
+async def lookup_word(
     word: str = Query(...),
     include_synonym_links: bool = Query(False),
+    include_preview: bool = Query(False),
+    include_thesaurus: bool = Query(True),
     current_user: UserRecord = Depends(require_api_user),
 ):
     clean_word = " ".join(word.split())
@@ -403,40 +505,90 @@ def lookup_word(
 
     all_words = get_all_words(current_user.id)
     existing_ids = list(all_words.get(clean_word.lower(), []))
+    existing_summaries = db_get_entries_by_ids(current_user.id, existing_ids)
+
+    defs_by_id: dict[int, str] = {}
+    has_example_by_id: dict[int, bool] = {}
+    if include_preview and existing_summaries:
+        found_ids = [s.id for s in existing_summaries]
+        defs_by_id = db_get_primary_definitions_by_entry_ids(current_user.id, found_ids)
+        has_example_by_id = db_get_entries_has_example_by_ids(current_user.id, found_ids)
+
     existing_entries = []
-    for summary in db_get_entries_by_ids(current_user.id, existing_ids):
+    for summary in existing_summaries:
         ctx, parsed_word = parse_entry_text(summary.text)
-        existing_entries.append(
-            {
-                "id": summary.id,
-                "word": parsed_word,
-                "context": ctx,
-                "visit_count": summary.visit_count,
-            }
-        )
+        entry_obj: dict[str, object] = {
+            "id": summary.id,
+            "word": parsed_word,
+            "context": ctx,
+            "visit_count": summary.visit_count,
+        }
+        if include_preview:
+            raw_def = defs_by_id.get(summary.id, "")
+            if raw_def:
+                plain = " ".join(
+                    normalize_pronoun_casing(strip_markdown_to_plain(raw_def)).split()
+                )
+                if len(plain) > 180:
+                    plain = plain[:177].rstrip() + "…"
+                entry_obj["definition_preview"] = plain
+            else:
+                entry_obj["definition_preview"] = ""
+            entry_obj["has_example"] = bool(has_example_by_id.get(summary.id, False))
+        existing_entries.append(entry_obj)
+
+    tasks: list[object] = [
+        run_in_threadpool(get_IPA, clean_word),
+        run_in_threadpool(get_dictionary_senses_plain, clean_word),
+    ]
+    if include_thesaurus:
+        tasks.append(run_in_threadpool(get_thesaurus_senses_plain, clean_word))
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
 
     ipa = ""
-    try:
-        ipa = get_IPA(clean_word)
-    except Exception as error:
-        logger.warning("IPA lookup failed for %r: %s", clean_word, type(error).__name__)
+    ipa_result = results[0]
+    if isinstance(ipa_result, Exception):
+        logger.warning(
+            "IPA lookup failed for %r: %s", clean_word, type(ipa_result).__name__
+        )
+    elif isinstance(ipa_result, str):
+        ipa = ipa_result
+
+    dictionary_senses: list[dict[str, object]] = []
+    dictionary_error: str | None = None
+    dict_result = results[1]
+    if isinstance(dict_result, Exception):
+        logger.warning(
+            "Dictionary lookup failed for %r: %s", clean_word, type(dict_result).__name__
+        )
+        dictionary_error = "Dictionary lookup temporarily unavailable"
+    elif dict_result:
+        dictionary_senses = [dict(sense) for sense in dict_result]
 
     senses: list[dict[str, object]] = []
     thesaurus_error: str | None = None
-    try:
-        senses = [dict(sense) for sense in get_thesaurus_senses_plain(clean_word)]
-    except Exception as error:
-        logger.warning(
-            "Thesaurus lookup failed for %r: %s", clean_word, type(error).__name__
-        )
-        thesaurus_error = "Thesaurus lookup temporarily unavailable"
+    if include_thesaurus and len(results) > 2:
+        thes_result = results[2]
+        if isinstance(thes_result, Exception):
+            logger.warning(
+                "Thesaurus lookup failed for %r: %s",
+                clean_word,
+                type(thes_result).__name__,
+            )
+            thesaurus_error = "Thesaurus lookup temporarily unavailable"
+        elif thes_result:
+            senses = [dict(sense) for sense in thes_result]
 
     payload: dict[str, object] = {
         "word": clean_word,
         "ipa": ipa,
         "existing_entries": existing_entries,
+        "dictionary_senses": dictionary_senses,
+        "dictionary_error": dictionary_error,
         "senses": senses,
         "thesaurus_error": thesaurus_error,
+        "ai_enabled": is_ai_configured(),
     }
     if include_synonym_links:
         syn_links: dict[str, int] = {}

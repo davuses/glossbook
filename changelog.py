@@ -6,6 +6,29 @@ from typing import Any
 
 CHANGELOG_ENTRIES: list[dict[str, Any]] = [
     {
+        "id": "2026-12-04-extension-v130-mw-onpage-popover",
+        "date": "2026-12-04",
+        "tag": "new",
+        "en": {
+            "title": "Extension v1.3.0: Instant Lookup Popover, MW Collegiate Dictionary & On-Page Radar",
+            "summary": "Double-click or select any word on the web for instant Merriam-Webster Collegiate definitions, IPA, audio, AI Explain, and 1-click saving — plus a zero-AI On Page radar for your own vocabulary.",
+            "items": [
+                "Merriam-Webster Collegiate Dictionary lookup: /api/v1/lookup now returns crisp modern Collegiate definitions (including idioms & phrasal verbs) alongside Thesaurus synonyms.",
+                "Unified Double-Click / Selection Lookup Popover: double-click or highlight 1–5 words on any webpage to see your saved Glossbook entry, IPA, audio, Collegiate definitions, 1-click AI Explain, and Jot / Jot & Add / + Add usage (configurable in Settings with per-site mute).",
+                "Your Words on This Page (On Page tab): scans the current webpage locally against your cached Glossbook headwords (zero AI cost, zero DOM mutation), prioritizes words with no examples yet / due / struggling, and supports Locate (smooth scroll + temporary highlight) and direct 1-click + Add usage.",
+            ],
+        },
+        "zh-CN": {
+            "title": "扩展 v1.3.0：划词查词浮窗、韦氏大学词典与「本页词」雷达",
+            "summary": "在任意网页双击或划词即可弹出浮窗，即时查看韦氏大学词典释义、音标、发音、AI 解释并一键记录或添为用例；侧边栏新增零 AI 成本的「本页词」词汇雷达。",
+            "items": [
+                "接入韦氏大学词典（Merriam-Webster Collegiate）：/api/v1/lookup 现优先返回清晰的现代英英释义（含习语与短语动词），并保留同义词参考。",
+                "统一双击 / 划词查词浮窗：在网页双击或选中 1–5 个词即可查看词库已有释义、IPA、发音、韦氏词典释义、一键 AI 解释及「记录 / 记录并入库 / + 添为用例」（可在设置中调整触发方式或按网站静音）。",
+                "侧边栏「本页词」标签页：零 AI 成本本地扫描当前网页中出现的词库词汇，优先展示缺例句 / 待复习 / 易错词，支持点击「定位」平滑滚动并临时高亮，以及直接一键「+ 添为用例」。",
+            ],
+        },
+    },
+    {
         "id": "2026-12-04-real-usage-srs-heatmap-story",
         "date": "2026-12-04",
         "tag": "new",

@@ -40,6 +40,22 @@ def test_translation_catalog_parity():
     )
 
 
+def test_extension_js_i18n_parity():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for rel_path in ("extension/sidepanel.js", "extension/content.js"):
+        source = (root / rel_path).read_text(encoding="utf-8")
+        en_match = re.search(r"en:\s*\{(.*?)\n\s*\},\s*\n\s*\"zh-CN\":\s*\{(.*?)\n\s*\}", source, re.S)
+        assert en_match, f"Could not parse STRINGS en/zh-CN blocks in {rel_path}"
+        en_keys = set(re.findall(r"^\s*([a-zA-Z0-9_]+)\s*:", en_match.group(1), re.M))
+        zh_keys = set(re.findall(r"^\s*([a-zA-Z0-9_]+)\s*:", en_match.group(2), re.M))
+        assert en_keys and en_keys == zh_keys, (
+            f"i18n key mismatch in {rel_path}: "
+            f"missing in zh-CN={en_keys - zh_keys}, extra in zh-CN={zh_keys - en_keys}"
+        )
+
+
 @pytest.mark.parametrize(
     ("header", "expected"),
     [

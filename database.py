@@ -2267,6 +2267,103 @@ def db_get_entries_by_ids(
         return [by_id[eid] for eid in entry_ids if eid in by_id]
 
 
+def db_get_entries_has_example_by_ids(
+    user_id: int, entry_ids: list[int]
+) -> dict[int, bool]:
+    """Return {entry_id: bool} indicating whether Entry.example is non-empty
+    without loading Entry.example text blobs."""
+    if not entry_ids:
+        return {}
+    with Session(engine) as session:
+        rows = (
+            session.query(
+                Entry.id,
+                (func.trim(func.coalesce(Entry.example, "")) != "").label("has_example"),
+            )
+            .filter(
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+                Entry.id.in_(entry_ids),
+            )
+            .all()
+        )
+        return {row.id: bool(row.has_example) for row in rows}
+
+
+def db_get_headwords_index(
+    user_id: int,
+    *,
+    now: int | None = None,
+) -> list[dict[str, object]]:
+    """Fetch compact metadata for all active entries of `user_id` for client-side
+    page scanning without loading Entry.example text blobs."""
+    current_time = int(time.time()) if now is None else int(now)
+    with Session(engine) as session:
+        entry_rows = (
+            session.query(
+                Entry.id,
+                Entry.text,
+                (func.trim(func.coalesce(Entry.example, "")) != "").label("has_example"),
+            )
+            .filter(
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+            )
+            .all()
+        )
+        if not entry_rows:
+            return []
+        review_rows = (
+            session.query(
+                ReviewState.entry_id,
+                ReviewState.state,
+                ReviewState.stability,
+                ReviewState.due_at,
+                ReviewState.lapses,
+            )
+            .filter(ReviewState.user_id == user_id)
+            .all()
+        )
+
+    grouped: dict[int, list[tuple[int, float | None, int, int]]] = {}
+    for row in review_rows:
+        grouped.setdefault(row.entry_id, []).append(
+            (row.state, row.stability, row.due_at, int(row.lapses or 0))
+        )
+
+    review_state_val = int(FsrsState.Review.value)
+    results: list[dict[str, object]] = []
+    for row in entry_rows:
+        states = grouped.get(row.id)
+        max_lapses = 0
+        srs_status = ""
+        if states:
+            max_lapses = max(lapses for _, _, _, lapses in states)
+            if any(due_at <= current_time for _, _, due_at, _ in states):
+                srs_status = "due"
+            elif max_lapses > 0:
+                srs_status = "struggling"
+            elif all(
+                st == review_state_val
+                and stab is not None
+                and stab >= MASTERED_STABILITY_DAYS
+                for st, stab, _, _ in states
+            ):
+                srs_status = "mastered"
+            else:
+                srs_status = "learning"
+        results.append(
+            {
+                "id": row.id,
+                "text": row.text,
+                "has_example": bool(row.has_example),
+                "srs_status": srs_status,
+                "lapses": max_lapses,
+            }
+        )
+    return results
+
+
 def db_get_primary_definitions_by_entry_ids(
     user_id: int, entry_ids: list[int]
 ) -> dict[int, str]:
@@ -2856,6 +2953,63 @@ def _normalize_usage_for_dedup(text: str) -> str:
     return " ".join(" ".join(lines).split()).lower()
 
 
+def _append_sentence_to_entry(
+    entry: Entry,
+    raw_sentence: str,
+    parse_entry_fn,
+) -> str:
+    """Cloze-safe deduped append of a real-world sentence onto Entry.example.
+    Returns 'empty_context', 'already_present', or 'appended'."""
+    clean_context = " ".join((raw_sentence or "").split()).lstrip(">* ").strip()
+    if not clean_context:
+        return "empty_context"
+
+    norm_new = _normalize_usage_for_dedup(clean_context)
+    entry_ctx, _ = parse_entry_fn(entry.text)
+    norm_entry_ctx = _normalize_usage_for_dedup(entry_ctx)
+    raw_example = (entry.example or "").strip()
+    norm_example = _normalize_usage_for_dedup(raw_example)
+
+    if norm_new and (norm_new in norm_entry_ctx or norm_new in norm_example):
+        return "already_present"
+
+    if not raw_example:
+        entry.example = f"> {clean_context}"
+    elif _example_has_quote_paragraphs(raw_example):
+        entry.example = f"{raw_example}\n\n> {clean_context}"
+    else:
+        entry.example = f"{raw_example}\n\n{clean_context}"
+    return "appended"
+
+
+def db_append_entry_usage(
+    user_id: int,
+    entry_id: int,
+    sentence: str,
+    parse_entry_fn,
+) -> dict[str, object]:
+    """Append a real-world sentence directly onto an existing Entry.example
+    (used by Extension v1.3.0 'On Page' and Lookup Popover + Add usage)."""
+    with Session(engine) as session:
+        entry = (
+            session.query(Entry)
+            .options(noload(Entry.definitions))
+            .filter(
+                Entry.id == entry_id,
+                Entry.user_id == user_id,
+                Entry.is_hidden == False,
+            )
+            .first()
+        )
+        if not entry:
+            return {"status": "entry_not_found", "entry_id": entry_id}
+
+        outcome = _append_sentence_to_entry(entry, sentence, parse_entry_fn)
+        if outcome == "appended":
+            session.commit()
+        return {"status": outcome, "entry_id": entry.id}
+
+
 def db_append_capture_usage(
     user_id: int,
     item_id: int,
@@ -2901,36 +3055,14 @@ def db_append_capture_usage(
                 "entry_id": item.promoted_entry_id,
             }
 
-        clean_context = " ".join((item.context or "").split()).lstrip(">* ").strip()
-        if not clean_context:
+        outcome = _append_sentence_to_entry(entry, item.context or "", parse_entry_fn)
+        if outcome == "empty_context":
             return {"status": "empty_context", "item_id": item_id, "entry_id": entry.id}
-
-        norm_new = _normalize_usage_for_dedup(clean_context)
-        entry_ctx, _ = parse_entry_fn(entry.text)
-        norm_entry_ctx = _normalize_usage_for_dedup(entry_ctx)
-        raw_example = (entry.example or "").strip()
-        norm_example = _normalize_usage_for_dedup(raw_example)
-
-        if norm_new and (norm_new in norm_entry_ctx or norm_new in norm_example):
-            item.promoted_entry_id = entry.id
-            session.commit()
-            return {
-                "status": "already_present",
-                "item_id": item_id,
-                "entry_id": entry.id,
-            }
-
-        if not raw_example:
-            entry.example = f"> {clean_context}"
-        elif _example_has_quote_paragraphs(raw_example):
-            entry.example = f"{raw_example}\n\n> {clean_context}"
-        else:
-            entry.example = f"{raw_example}\n\n{clean_context}"
 
         item.promoted_entry_id = entry.id
         session.commit()
         return {
-            "status": "appended",
+            "status": outcome,
             "item_id": item_id,
             "entry_id": entry.id,
         }

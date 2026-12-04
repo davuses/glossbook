@@ -512,7 +512,7 @@ async def test_extension_v11_summary_and_quick_search_preview(
     assert s["streak_days"] >= 1
     assert s["pending_inbox_count"] == 1
     assert s["ai_enabled"] is True
-    assert s["latest_extension_version"] == "1.2.0"
+    assert s["latest_extension_version"] == utils.EXTENSION_VERSION
 
     # page-note includes ai_enabled + latest_extension_version
     pn_resp = await client.get(
@@ -520,7 +520,7 @@ async def test_extension_v11_summary_and_quick_search_preview(
     )
     assert pn_resp.status_code == 200
     assert pn_resp.json()["ai_enabled"] is True
-    assert pn_resp.json()["latest_extension_version"] == "1.2.0"
+    assert pn_resp.json()["latest_extension_version"] == utils.EXTENSION_VERSION
 
     # quick-search without include_preview omits definition_preview/ipa
     qs_plain = await client.get("/api/v1/quick-search?q=ephem", headers=headers)
@@ -698,5 +698,278 @@ async def test_append_capture_usage_cloze_safe_dedup_and_isolation(
         headers=headers,
     )
     assert r_idor.status_code == 404
+
+
+def test_mw_collegiate_dictionary_parser_handles_dros_stems_and_markup(monkeypatch):
+    import dictionary_api
+
+    class FakeResp:
+        def __init__(self, payload, status_code=200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self):
+            return self._payload
+
+    # 1. Idiom inside parent entry's `dros` with MW markup
+    lost_payload = [
+        {
+            "meta": {"id": "lost:1", "stems": ["lost", "lost on"]},
+            "hwi": {"hw": "lost"},
+            "fl": "adjective",
+            "shortdef": ["not made use of"],
+            "dros": [
+                {
+                    "drp": "lost on",
+                    "def": [
+                        {
+                            "sseq": [
+                                [
+                                    [
+                                        "sense",
+                                        {
+                                            "dt": [
+                                                [
+                                                    "text",
+                                                    "{bc}failing to be {a_link|appreciated:1} or understood by {dx}see also {dxt|miss||}{/dx}",
+                                                ]
+                                            ]
+                                        },
+                                    ]
+                                ]
+                            ]
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    monkeypatch.setattr(
+        dictionary_api.requests, "get", lambda *a, **kw: FakeResp(lost_payload)
+    )
+    senses = dictionary_api.lookup_dictionary("lost on", "fake-key")
+    assert len(senses) == 1
+    assert senses[0].part_of_speech == "idiom"
+    assert senses[0].meaning == "failing to be appreciated or understood by"
+    assert senses[0].headword == "lost on"
+
+    # 2. Exact headword + stem match
+    skimp_payload = [
+        {
+            "meta": {"id": "skimp", "stems": ["skimp", "skimped", "skimping"]},
+            "hwi": {"hw": "skimp"},
+            "fl": "verb",
+            "shortdef": ["to give insufficient or barely sufficient attention or effort"],
+        }
+    ]
+    monkeypatch.setattr(
+        dictionary_api.requests, "get", lambda *a, **kw: FakeResp(skimp_payload)
+    )
+    stem_senses = dictionary_api.lookup_dictionary("skimped", "fake-key")
+    assert len(stem_senses) == 1
+    assert stem_senses[0].part_of_speech == "verb"
+    assert stem_senses[0].headword == "skimp"
+
+    # 3. Spelling suggestions list -> empty tuple
+    monkeypatch.setattr(
+        dictionary_api.requests,
+        "get",
+        lambda *a, **kw: FakeResp(["skimp", "skims"]),
+    )
+    assert dictionary_api.lookup_dictionary("skimpzzz", "fake-key") == ()
+
+    # 4. Non-200 raises DictionaryError
+    monkeypatch.setattr(
+        dictionary_api.requests, "get", lambda *a, **kw: FakeResp({}, status_code=503)
+    )
+    with pytest.raises(dictionary_api.DictionaryError):
+        dictionary_api.lookup_dictionary("brokenword", "fake-key")
+
+
+async def test_lookup_dictionary_senses_preview_and_degradation(
+    client, admin_user, configured_api_token, monkeypatch
+):
+    headers = {"Authorization": f"Bearer {configured_api_token}"}
+    eid = database.db_add_entry(admin_user.id, "never skimp on safety - skimp")
+    database.db_add_definition(admin_user.id, eid, "**To spend or use too little** of something.")
+    utils.invalidate_words_cache(admin_user.id)
+
+    monkeypatch.setattr(capture, "get_IPA", lambda w: "skɪmp")
+    monkeypatch.setattr(
+        capture,
+        "get_dictionary_senses_plain",
+        lambda w: (
+            {
+                "part_of_speech": "verb",
+                "meaning": "to give insufficient attention or effort",
+                "headword": "skimp",
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        capture,
+        "get_thesaurus_senses_plain",
+        lambda w: (
+            {
+                "part_of_speech": "verb",
+                "meaning": "to be stingy",
+                "synonyms": ["scrimp", "stint"],
+            },
+        ),
+    )
+
+    resp = await client.get(
+        "/api/v1/lookup?word=skimp&include_preview=true", headers=headers
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["dictionary_senses"] == [
+        {
+            "part_of_speech": "verb",
+            "meaning": "to give insufficient attention or effort",
+            "headword": "skimp",
+        }
+    ]
+    assert body["dictionary_error"] is None
+    assert body["existing_entries"][0]["definition_preview"] == "To spend or use too little of something."
+    assert body["existing_entries"][0]["has_example"] is False
+
+    # Dictionary upstream error degrades cleanly while IPA + thesaurus still return
+    def fail_dict(w):
+        raise RuntimeError("mw down")
+
+    monkeypatch.setattr(capture, "get_dictionary_senses_plain", fail_dict)
+    r_deg = await client.get("/api/v1/lookup?word=skimp", headers=headers)
+    assert r_deg.status_code == 200
+    deg = r_deg.json()
+    assert deg["dictionary_senses"] == []
+    assert deg["dictionary_error"] is not None
+    assert deg["ipa"] == "skɪmp"
+    assert len(deg["senses"]) == 1
+
+
+async def test_headwords_index_priority_and_direct_entry_append_usage(
+    client, admin_user, configured_api_token
+):
+    import time
+    from fsrs import State as FsrsState
+
+    headers = {"Authorization": f"Bearer {configured_api_token}"}
+    now = int(time.time())
+
+    # 1. No example + due (highest priority)
+    e_noex_due = database.db_add_entry(admin_user.id, "skimp")
+    database.db_add_definition(admin_user.id, e_noex_due, "Spend too little.")
+
+    # 2. Has example + mastered (lowest priority)
+    e_mastered = database.db_add_entry(
+        admin_user.id,
+        "engender",
+        definition_text="To cause or give rise to.",
+        example_text="> Policies can engender trust.",
+    )
+
+    # 3. Has example + struggling
+    e_struggling = database.db_add_entry(
+        admin_user.id,
+        "misfit",
+        example_text="> He felt like a misfit.",
+    )
+
+    with database.Session(database.engine) as session:
+        session.add_all(
+            [
+                database.ReviewState(
+                    entry_id=e_noex_due,
+                    user_id=admin_user.id,
+                    mode="meaning",
+                    state=int(FsrsState.Review.value),
+                    stability=5.0,
+                    difficulty=5.0,
+                    due_at=now - 300,
+                    last_review_at=now - 86400,
+                    reps=2,
+                    lapses=0,
+                ),
+                database.ReviewState(
+                    entry_id=e_mastered,
+                    user_id=admin_user.id,
+                    mode="meaning",
+                    state=int(FsrsState.Review.value),
+                    stability=45.0,
+                    difficulty=3.0,
+                    due_at=now + 86400 * 30,
+                    last_review_at=now - 86400,
+                    reps=8,
+                    lapses=0,
+                ),
+                database.ReviewState(
+                    entry_id=e_struggling,
+                    user_id=admin_user.id,
+                    mode="meaning",
+                    state=int(FsrsState.Review.value),
+                    stability=3.0,
+                    difficulty=7.0,
+                    due_at=now + 86400,
+                    last_review_at=now - 3600,
+                    reps=4,
+                    lapses=3,
+                ),
+            ]
+        )
+        session.commit()
+
+    # Other user's entry must not leak
+    other = database.db_create_user("index-other-user", "hash")
+    other_eid = database.db_add_entry(other.id, "secretword")
+
+    idx_resp = await client.get("/api/v1/headwords-index", headers=headers)
+    assert idx_resp.status_code == 200
+    items = idx_resp.json()["items"]
+    ids = [it["id"] for it in items]
+    assert ids == [e_noex_due, e_struggling, e_mastered]
+    assert other_eid not in ids
+    assert items[0]["has_example"] is False
+    assert items[0]["srs_status"] == "due"
+    assert items[0]["definition_preview"] == "Spend too little."
+    assert items[1]["srs_status"] == "struggling"
+    assert items[1]["lapses"] == 3
+    assert items[2]["srs_status"] == "mastered"
+
+    # Direct POST /api/v1/entries/{entry_id}/append-usage
+    r_add = await client.post(
+        f"/api/v1/entries/{e_noex_due}/append-usage",
+        json={"sentence": "Never skimp on sleep before an exam."},
+        headers=headers,
+    )
+    assert r_add.status_code == 200
+    assert r_add.json() == {"status": "appended", "entry_id": e_noex_due}
+    entry_after = database.db_get_entry_by_id(admin_user.id, e_noex_due)
+    assert entry_after.example == "> Never skimp on sleep before an exam."
+
+    # Dedup returns already_present
+    r_dup = await client.post(
+        f"/api/v1/entries/{e_noex_due}/append-usage",
+        json={"sentence": "Never skimp on sleep before an exam."},
+        headers=headers,
+    )
+    assert r_dup.status_code == 200
+    assert r_dup.json()["status"] == "already_present"
+
+    # Whitespace-only sentence -> 400; other user's entry -> 404
+    r_ws = await client.post(
+        f"/api/v1/entries/{e_noex_due}/append-usage",
+        json={"sentence": "   >>>  "},
+        headers=headers,
+    )
+    assert r_ws.status_code == 400
+
+    r_other = await client.post(
+        f"/api/v1/entries/{other_eid}/append-usage",
+        json={"sentence": "Sneaky usage."},
+        headers=headers,
+    )
+    assert r_other.status_code == 404
+
 
 

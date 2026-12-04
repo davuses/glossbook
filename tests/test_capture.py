@@ -848,108 +848,31 @@ async def test_lookup_dictionary_senses_preview_and_degradation(
     assert len(deg["senses"]) == 1
 
 
-async def test_headwords_index_priority_and_direct_entry_append_usage(
+async def test_direct_entry_append_usage(
     client, admin_user, configured_api_token
 ):
-    import time
-    from fsrs import State as FsrsState
-
     headers = {"Authorization": f"Bearer {configured_api_token}"}
-    now = int(time.time())
 
-    # 1. No example + due (highest priority)
-    e_noex_due = database.db_add_entry(admin_user.id, "skimp")
-    database.db_add_definition(admin_user.id, e_noex_due, "Spend too little.")
+    e_noex = database.db_add_entry(admin_user.id, "skimp")
+    database.db_add_definition(admin_user.id, e_noex, "Spend too little.")
 
-    # 2. Has example + mastered (lowest priority)
-    e_mastered = database.db_add_entry(
-        admin_user.id,
-        "engender",
-        definition_text="To cause or give rise to.",
-        example_text="> Policies can engender trust.",
-    )
-
-    # 3. Has example + struggling
-    e_struggling = database.db_add_entry(
-        admin_user.id,
-        "misfit",
-        example_text="> He felt like a misfit.",
-    )
-
-    with database.Session(database.engine) as session:
-        session.add_all(
-            [
-                database.ReviewState(
-                    entry_id=e_noex_due,
-                    user_id=admin_user.id,
-                    mode="meaning",
-                    state=int(FsrsState.Review.value),
-                    stability=5.0,
-                    difficulty=5.0,
-                    due_at=now - 300,
-                    last_review_at=now - 86400,
-                    reps=2,
-                    lapses=0,
-                ),
-                database.ReviewState(
-                    entry_id=e_mastered,
-                    user_id=admin_user.id,
-                    mode="meaning",
-                    state=int(FsrsState.Review.value),
-                    stability=45.0,
-                    difficulty=3.0,
-                    due_at=now + 86400 * 30,
-                    last_review_at=now - 86400,
-                    reps=8,
-                    lapses=0,
-                ),
-                database.ReviewState(
-                    entry_id=e_struggling,
-                    user_id=admin_user.id,
-                    mode="meaning",
-                    state=int(FsrsState.Review.value),
-                    stability=3.0,
-                    difficulty=7.0,
-                    due_at=now + 86400,
-                    last_review_at=now - 3600,
-                    reps=4,
-                    lapses=3,
-                ),
-            ]
-        )
-        session.commit()
-
-    # Other user's entry must not leak
-    other = database.db_create_user("index-other-user", "hash")
+    other = database.db_create_user("append-other-user", "hash")
     other_eid = database.db_add_entry(other.id, "secretword")
-
-    idx_resp = await client.get("/api/v1/headwords-index", headers=headers)
-    assert idx_resp.status_code == 200
-    items = idx_resp.json()["items"]
-    ids = [it["id"] for it in items]
-    assert ids == [e_noex_due, e_struggling, e_mastered]
-    assert other_eid not in ids
-    assert items[0]["has_example"] is False
-    assert items[0]["srs_status"] == "due"
-    assert items[0]["definition_preview"] == "Spend too little."
-    assert items[1]["srs_status"] == "struggling"
-    assert items[1]["lapses"] == 3
-    assert items[2]["srs_status"] == "mastered"
 
     # Direct POST /api/v1/entries/{entry_id}/append-usage
     r_add = await client.post(
-        f"/api/v1/entries/{e_noex_due}/append-usage",
+        f"/api/v1/entries/{e_noex}/append-usage",
         json={"sentence": "Never skimp on sleep before an exam."},
         headers=headers,
     )
     assert r_add.status_code == 200
-    assert r_add.json() == {"status": "appended", "entry_id": e_noex_due}
-    entry_after = database.db_get_entry_by_id(admin_user.id, e_noex_due)
+    assert r_add.json() == {"status": "appended", "entry_id": e_noex}
+    entry_after = database.db_get_entry_by_id(admin_user.id, e_noex)
     assert entry_after.example == "> Never skimp on sleep before an exam."
 
     # Dedup returns already_present
     r_dup = await client.post(
-        f"/api/v1/entries/{e_noex_due}/append-usage",
+        f"/api/v1/entries/{e_noex}/append-usage",
         json={"sentence": "Never skimp on sleep before an exam."},
         headers=headers,
     )
@@ -958,7 +881,7 @@ async def test_headwords_index_priority_and_direct_entry_append_usage(
 
     # Whitespace-only sentence -> 400; other user's entry -> 404
     r_ws = await client.post(
-        f"/api/v1/entries/{e_noex_due}/append-usage",
+        f"/api/v1/entries/{e_noex}/append-usage",
         json={"sentence": "   >>>  "},
         headers=headers,
     )

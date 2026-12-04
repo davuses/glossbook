@@ -1,8 +1,6 @@
 const DUE_BADGE_ALARM = "glossbook-due-badge";
 const DUE_BADGE_PERIOD_MINUTES = 15;
 const DUE_BADGE_BG = "#0F6B56";
-const HEADWORDS_CACHE_KEY = "headwordsCache";
-const HEADWORDS_CACHE_TTL_MS = 10 * 60 * 1000;
 
 function getLocalTimeZone() {
   try {
@@ -113,7 +111,6 @@ if (chrome.alarms) {
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
   if (changes.serverUrl || changes.apiToken) {
-    chrome.storage.local.remove(HEADWORDS_CACHE_KEY).catch(() => {});
     refreshDueBadge();
   }
 });
@@ -191,38 +188,6 @@ function notifyDataChanged(kind, url = "") {
     );
   } catch {
     // Side panel may not be open
-  }
-}
-
-async function sendToTabWithInjection(tabId, payload) {
-  try {
-    return await chrome.tabs.sendMessage(tabId, payload);
-  } catch {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ["content.js"],
-    });
-    return await chrome.tabs.sendMessage(tabId, payload);
-  }
-}
-
-async function markCachedHeadwordHasExample(entryId) {
-  try {
-    const stored = await chrome.storage.local.get(HEADWORDS_CACHE_KEY);
-    const cache = stored[HEADWORDS_CACHE_KEY];
-    if (!cache || !Array.isArray(cache.items)) return;
-    let changed = false;
-    for (const item of cache.items) {
-      if (item && item.id === entryId && !item.has_example) {
-        item.has_example = true;
-        changed = true;
-      }
-    }
-    if (changed) {
-      await chrome.storage.local.set({ [HEADWORDS_CACHE_KEY]: cache });
-    }
-  } catch {
-    // Non-fatal cache update
   }
 }
 
@@ -748,7 +713,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             method: "POST",
             body: JSON.stringify({ item_ids: [created.item.id] }),
           });
-          await chrome.storage.local.remove(HEADWORDS_CACHE_KEY).catch(() => {});
           refreshDueBadge();
           notifyDataChanged("promote", url);
           sendResponse({ ok: true, item: created.item, promoted });
@@ -779,99 +743,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             body: JSON.stringify({ sentence }),
           }
         );
-        await markCachedHeadwordHasExample(entryId);
         const url = (sender && sender.tab && sender.tab.url) || "";
         notifyDataChanged("append_usage", url);
         sendResponse({ ok: true, data });
       } catch (err) {
         sendResponse({ ok: false, error: err.message || String(err) });
-      }
-    })();
-    return true;
-  }
-
-  if (message.type === "getHeadwordsIndex") {
-    (async () => {
-      try {
-        const { serverUrl, apiToken } = await getStoredAuth();
-        if (!serverUrl || !apiToken) {
-          sendResponse({ ok: false, error: "Not configured" });
-          return;
-        }
-        if (!message.force) {
-          const stored = await chrome.storage.local.get(HEADWORDS_CACHE_KEY);
-          const cache = stored[HEADWORDS_CACHE_KEY];
-          if (
-            cache &&
-            cache.serverUrl === serverUrl &&
-            Array.isArray(cache.items) &&
-            Date.now() - (cache.fetchedAt || 0) < HEADWORDS_CACHE_TTL_MS
-          ) {
-            sendResponse({ ok: true, items: cache.items, cached: true });
-            return;
-          }
-        }
-        const { data } = await authedApiFetch("/api/v1/headwords-index");
-        const items = Array.isArray(data && data.items) ? data.items : [];
-        await chrome.storage.local.set({
-          [HEADWORDS_CACHE_KEY]: {
-            serverUrl,
-            fetchedAt: Date.now(),
-            items,
-          },
-        });
-        sendResponse({ ok: true, items, cached: false });
-      } catch (err) {
-        sendResponse({ ok: false, error: err.message || String(err) });
-      }
-    })();
-    return true;
-  }
-
-  if (message.type === "invalidateHeadwordsCache") {
-    (async () => {
-      await chrome.storage.local.remove(HEADWORDS_CACHE_KEY).catch(() => {});
-      sendResponse({ ok: true });
-    })();
-    return true;
-  }
-
-  if (message.type === "scanPageHeadwords") {
-    (async () => {
-      try {
-        const tab = await resolveTargetTab(message);
-        if (!tab || !tab.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
-          sendResponse({ ok: false, error: "Active tab is not an HTTP(S) page." });
-          return;
-        }
-        const resp = await sendToTabWithInjection(tab.id, {
-          type: "scanPageHeadwords",
-          entries: Array.isArray(message.entries) ? message.entries : [],
-        });
-        sendResponse(resp || { ok: false, error: "No response from page." });
-      } catch (err) {
-        sendResponse({ ok: false, error: err.message || String(err) });
-      }
-    })();
-    return true;
-  }
-
-  if (message.type === "locatePageWord") {
-    (async () => {
-      try {
-        const tab = await resolveTargetTab(message);
-        if (!tab || !tab.id) {
-          sendResponse({ ok: false });
-          return;
-        }
-        const resp = await sendToTabWithInjection(tab.id, {
-          type: "locatePageWord",
-          entryId: message.entryId,
-          occurrenceIndex: message.occurrenceIndex || 0,
-        });
-        sendResponse(resp || { ok: false });
-      } catch {
-        sendResponse({ ok: false });
       }
     })();
     return true;

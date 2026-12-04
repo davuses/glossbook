@@ -35,7 +35,6 @@ from database import (
     db_delete_page_note,
     db_get_entries_by_ids,
     db_get_entries_has_example_by_ids,
-    db_get_headwords_index,
     db_get_page_note_by_url,
     db_get_primary_definitions_by_entry_ids,
     db_get_review_progress,
@@ -422,73 +421,6 @@ def append_entry_usage(
     if status == "appended":
         invalidate_quiz_pool_cache(current_user.id)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
-
-
-def _headword_priority_key(item: dict[str, object]) -> tuple[int, int, int]:
-    has_example = bool(item.get("has_example"))
-    srs = str(item.get("srs_status") or "")
-    lapses = int(item.get("lapses") or 0)
-    if not has_example and srs in ("due", "struggling"):
-        tier = 0
-    elif not has_example:
-        tier = 1
-    elif srs == "due":
-        tier = 2
-    elif srs == "struggling":
-        tier = 3
-    elif srs == "mastered":
-        tier = 5
-    else:
-        tier = 4
-    return (tier, -lapses, -int(item.get("id") or 0))
-
-
-@api_router.get("/headwords-index", response_class=JSONResponse)
-def get_headwords_index(
-    current_user: UserRecord = Depends(require_api_user),
-):
-    now_ts = int(time.time())
-    raw_rows = db_get_headwords_index(current_user.id, now=now_ts)
-    if not raw_rows:
-        return JSONResponse(
-            {"generated_at": now_ts, "items": []},
-            headers={"Cache-Control": "no-store"},
-        )
-
-    entry_ids = [int(row["id"]) for row in raw_rows]
-    defs_by_id = db_get_primary_definitions_by_entry_ids(current_user.id, entry_ids)
-
-    items: list[dict[str, object]] = []
-    for row in raw_rows:
-        eid = int(row["id"])
-        _, word = parse_entry_text(str(row["text"]))
-        if not word:
-            continue
-        raw_def = defs_by_id.get(eid, "")
-        def_preview = ""
-        if raw_def:
-            plain = " ".join(
-                normalize_pronoun_casing(strip_markdown_to_plain(raw_def)).split()
-            )
-            if len(plain) > 120:
-                plain = plain[:117].rstrip() + "…"
-            def_preview = plain
-        items.append(
-            {
-                "id": eid,
-                "word": word,
-                "has_example": bool(row["has_example"]),
-                "srs_status": str(row["srs_status"] or ""),
-                "lapses": int(row["lapses"] or 0),
-                "definition_preview": def_preview,
-            }
-        )
-
-    items.sort(key=_headword_priority_key)
-    return JSONResponse(
-        {"generated_at": now_ts, "items": items},
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 @api_router.get("/lookup", response_class=JSONResponse)

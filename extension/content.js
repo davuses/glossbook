@@ -2,6 +2,24 @@
   if (window.__glossbookContentLoaded) return;
   window.__glossbookContentLoaded = true;
 
+  const lifecycleController = new AbortController();
+  const { signal } = lifecycleController;
+
+  function isExtensionAlive() {
+    try {
+      return Boolean(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function teardownIfInvalidated() {
+    if (isExtensionAlive()) return false;
+    lifecycleController.abort();
+    closePopover();
+    return true;
+  }
+
   const STRINGS = {
     en: {
       looking_up: "Looking up…",
@@ -80,6 +98,7 @@
   }
 
   async function refreshPopupConfig() {
+    if (teardownIfInvalidated()) return;
     try {
       const resp = await chrome.runtime.sendMessage({ type: "getPopupConfig" });
       if (resp && resp.ok) {
@@ -94,14 +113,15 @@
         configLoaded = true;
       }
     } catch {
-      // Extension context may be invalidated after reload
+      teardownIfInvalidated();
     }
   }
 
   refreshPopupConfig();
 
-  if (chrome.storage && chrome.storage.onChanged) {
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (teardownIfInvalidated()) return;
       if (areaName !== "local") return;
       if (
         changes.serverUrl ||
@@ -116,108 +136,13 @@
     });
   }
 
-  // -------------------------------------------------------------------------
-  // Part A: Page Headword Scanner & CSS.highlights Locator (zero DOM mutation)
-  // -------------------------------------------------------------------------
-
-  const SKIP_TAGS = new Set([
-    "SCRIPT",
-    "STYLE",
-    "NOSCRIPT",
-    "TEXTAREA",
-    "INPUT",
-    "CODE",
-    "PRE",
-    "SVG",
-    "TEMPLATE",
-    "SELECT",
-    "OPTION",
-  ]);
-  const MAX_SCAN_CHARS = 200_000;
-  const MAX_SCAN_ENTRIES = 60;
-  const MAX_OCCURRENCES_PER_ENTRY = 10;
-  const HIGHLIGHT_NAME = "glossbook-locate";
-  const LOCATE_STYLE_ID = "glossbook-locate-style";
-
-  let lastScanMatches = new Map();
-  let highlightClearTimer = null;
-
-  function generateWordForms(word) {
-    const w = word.toLowerCase();
-    const forms = new Set([w]);
-    if (w.length < 2 || /[^a-z'-]/.test(w)) return forms;
-
-    // Regular plurals & 3rd-person singular
-    forms.add(w + "s");
-    if (/(?:s|sh|ch|x|z|o)$/.test(w)) {
-      forms.add(w + "es");
-    }
-    if (/[^aeiou]y$/.test(w)) {
-      forms.add(w.slice(0, -1) + "ies");
-      forms.add(w.slice(0, -1) + "ied");
-    }
-
-    // Past & progressive
-    if (w.endsWith("e") && !w.endsWith("ee")) {
-      forms.add(w + "d");
-      forms.add(w.slice(0, -1) + "ing");
-    } else {
-      forms.add(w + "ed");
-      forms.add(w + "ing");
-    }
-
-    // Simple CVC final-consonant doubling (e.g. compel -> compelled, skimp doesn't double)
-    if (w.length >= 3 && /[^aeiou][aeiou][bcdfgklmnprstz]$/.test(w)) {
-      const last = w[w.length - 1];
-      forms.add(w + last + "ed");
-      forms.add(w + last + "ing");
-    }
-
-    return forms;
-  }
-
-  function buildHeadwordIndex(entries) {
-    const byFirstToken = new Map();
-    for (const pair of entries) {
-      if (!Array.isArray(pair) || pair.length < 2) continue;
-      const entryId = Number(pair[0]);
-      const rawWord = String(pair[1] || "").trim();
-      if (!entryId || !rawWord) continue;
-
-      const variants = rawWord
-        .split(/\s*\/\s*/)
-        .map((v) => v.trim())
-        .filter(Boolean);
-
-      for (const variant of variants) {
-        const tokens = (variant.toLowerCase().match(/[a-z]+(?:['’-][a-z]+)*/g) || [])
-          .map((tok) => tok.replace(/’/g, "'"));
-        if (!tokens.length) continue;
-        if (tokens.length === 1 && tokens[0].length < 3) continue;
-
-        const firstForms =
-          tokens.length <= 3 ? generateWordForms(tokens[0]) : new Set([tokens[0]]);
-        const restTokens = tokens.slice(1);
-        for (const form of firstForms) {
-          let list = byFirstToken.get(form);
-          if (!list) {
-            list = [];
-            byFirstToken.set(form, list);
-          }
-          list.push({ entryId, restTokens });
-        }
-      }
-    }
-    return byFirstToken;
-  }
-
   function extractSentenceAroundMatch(node, matchText) {
-    const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    const el = node && node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
     const block =
       el && el.closest
         ? el.closest("p, li, blockquote, dd, td, th, figcaption, article, section, div")
         : null;
-    const blockText = ((block && block.innerText) || node.nodeValue || "")
+    const blockText = ((block && block.innerText) || (node && node.nodeValue) || "")
       .replace(/\s+/g, " ")
       .trim();
     if (!blockText) return "";
@@ -236,196 +161,8 @@
     return sentence;
   }
 
-  function scanPageForHeadwords(entries) {
-    lastScanMatches = new Map();
-    if (!document.body || !Array.isArray(entries) || !entries.length) {
-      return { ok: true, matches: [] };
-    }
-
-    const index = buildHeadwordIndex(entries);
-    if (index.size === 0) {
-      return { ok: true, matches: [] };
-    }
-
-    const walker = document.createTreeWalker(
-      document.body,
-      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-      {
-        acceptNode(node) {
-          if (node.nodeType === Node.ELEMENT_NODE) {
-            if (SKIP_TAGS.has(node.tagName)) return NodeFilter.FILTER_REJECT;
-            if (node.id === "glossbook-popover-host") return NodeFilter.FILTER_REJECT;
-            if (
-              node.hidden ||
-              node.getAttribute("aria-hidden") === "true" ||
-              (node.style && node.style.display === "none")
-            ) {
-              return NodeFilter.FILTER_REJECT;
-            }
-            return NodeFilter.FILTER_SKIP;
-          }
-          if (!node.nodeValue || !/[A-Za-z]/.test(node.nodeValue)) {
-            return NodeFilter.FILTER_SKIP;
-          }
-          return NodeFilter.FILTER_ACCEPT;
-        },
-      }
-    );
-
-    const tokenRe = /[A-Za-z]+(?:['’-][A-Za-z]+)*/g;
-    let totalChars = 0;
-    let textNode = walker.nextNode();
-
-    while (textNode && totalChars < MAX_SCAN_CHARS) {
-      const text = textNode.nodeValue || "";
-      totalChars += text.length;
-
-      const tokens = [];
-      tokenRe.lastIndex = 0;
-      let m;
-      while ((m = tokenRe.exec(text)) !== null) {
-        tokens.push({
-          raw: m[0],
-          norm: m[0].toLowerCase().replace(/’/g, "'"),
-          start: m.index,
-          end: m.index + m[0].length,
-        });
-      }
-
-      for (let i = 0; i < tokens.length; i++) {
-        const candidates = index.get(tokens[i].norm);
-        if (!candidates) continue;
-
-        for (const cand of candidates) {
-          const restLen = cand.restTokens.length;
-          if (i + restLen >= tokens.length) continue;
-
-          let allMatch = true;
-          for (let j = 0; j < restLen; j++) {
-            const gap = text.slice(tokens[i + j].end, tokens[i + j + 1].start);
-            if (!/^[\s\-]+$/.test(gap) || tokens[i + j + 1].norm !== cand.restTokens[j]) {
-              allMatch = false;
-              break;
-            }
-          }
-          if (!allMatch) continue;
-
-          let list = lastScanMatches.get(cand.entryId);
-          if (!list) {
-            if (lastScanMatches.size >= MAX_SCAN_ENTRIES * 3) continue;
-            list = [];
-            lastScanMatches.set(cand.entryId, list);
-          }
-          if (list.length >= MAX_OCCURRENCES_PER_ENTRY) continue;
-
-          const startOffset = tokens[i].start;
-          const endOffset = tokens[i + restLen].end;
-          const matchedText = text.slice(startOffset, endOffset);
-          const sentence = extractSentenceAroundMatch(textNode, matchedText);
-          list.push({
-            node: textNode,
-            start: startOffset,
-            end: endOffset,
-            matchedText,
-            sentence,
-          });
-        }
-      }
-
-      textNode = walker.nextNode();
-    }
-
-    const matches = [];
-    for (const [entryId, occs] of lastScanMatches.entries()) {
-      matches.push({
-        entryId,
-        count: occs.length,
-        sentences: occs.map((o) => o.sentence),
-        matchedTexts: occs.map((o) => o.matchedText),
-      });
-    }
-    return { ok: true, matches };
-  }
-
-  function ensureLocateHighlightStyle() {
-    if (document.getElementById(LOCATE_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = LOCATE_STYLE_ID;
-    style.textContent =
-      "::highlight(glossbook-locate) { background-color: #0F6B56; color: #FFFFFF; text-decoration: underline; }";
-    (document.head || document.documentElement).appendChild(style);
-  }
-
-  function locateScannedWord(entryId, occurrenceIndex) {
-    const occs = lastScanMatches.get(Number(entryId));
-    if (!occs || !occs.length) return { ok: false };
-    const idx = ((Number(occurrenceIndex) || 0) % occs.length + occs.length) % occs.length;
-    const occ = occs[idx];
-    if (!occ || !occ.node || !occ.node.isConnected) return { ok: false };
-    const textLen = (occ.node.nodeValue || "").length;
-    if (occ.start < 0 || occ.end > textLen) return { ok: false };
-
-    const range = document.createRange();
-    range.setStart(occ.node, occ.start);
-    range.setEnd(occ.node, occ.end);
-
-    const rect = range.getBoundingClientRect();
-    if (rect && (rect.width > 0 || rect.height > 0)) {
-      const targetY = Math.max(
-        0,
-        window.scrollY + rect.top - Math.round(window.innerHeight * 0.35)
-      );
-      window.scrollTo({ top: targetY, behavior: "smooth" });
-    } else if (occ.node.parentElement && occ.node.parentElement.scrollIntoView) {
-      occ.node.parentElement.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-
-    if (highlightClearTimer) {
-      clearTimeout(highlightClearTimer);
-      highlightClearTimer = null;
-    }
-
-    if (
-      typeof CSS !== "undefined" &&
-      CSS.highlights &&
-      typeof Highlight !== "undefined"
-    ) {
-      ensureLocateHighlightStyle();
-      CSS.highlights.delete(HIGHLIGHT_NAME);
-      const hl = new Highlight(range);
-      hl.priority = 10;
-      CSS.highlights.set(HIGHLIGHT_NAME, hl);
-      highlightClearTimer = setTimeout(() => {
-        if (typeof CSS !== "undefined" && CSS.highlights) {
-          CSS.highlights.delete(HIGHLIGHT_NAME);
-        }
-        highlightClearTimer = null;
-      }, 4000);
-    }
-
-    return {
-      ok: true,
-      index: idx,
-      total: occs.length,
-      sentence: occ.sentence || "",
-    };
-  }
-
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || typeof message !== "object") return false;
-    if (message.type === "scanPageHeadwords") {
-      sendResponse(scanPageForHeadwords(message.entries || []));
-      return false;
-    }
-    if (message.type === "locatePageWord") {
-      sendResponse(locateScannedWord(message.entryId, message.occurrenceIndex));
-      return false;
-    }
-    return false;
-  });
-
   // -------------------------------------------------------------------------
-  // Part B: Unified Double-Click / Selection Lookup Popover (Shadow DOM)
+  // Unified Double-Click / Selection Lookup Popover (Shadow DOM)
   // -------------------------------------------------------------------------
 
   const POPOVER_HOST_ID = "glossbook-popover-host";
@@ -435,7 +172,6 @@
     'button, [role="button"], [role="slider"], video, audio, canvas';
 
   let popoverHost = null;
-  let popoverShadow = null;
   let popoverCard = null;
   let popoverOpenScrollY = 0;
   let lookupGeneration = 0;
@@ -767,14 +503,21 @@
     tryUrl(0);
   }
 
+  function isEventInsideAnyPopover(event) {
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    for (const node of path) {
+      if (node === popoverHost || (node && node.id === POPOVER_HOST_ID)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function closePopover() {
     lookupGeneration += 1;
     stopPopoverAudio();
-    if (popoverHost && popoverHost.isConnected) {
-      popoverHost.remove();
-    }
+    document.querySelectorAll("#" + POPOVER_HOST_ID).forEach((el) => el.remove());
     popoverHost = null;
-    popoverShadow = null;
     popoverCard = null;
   }
 
@@ -869,6 +612,7 @@
   }
 
   async function openLookupPopover(word, sentence, anchorRect) {
+    if (teardownIfInvalidated()) return;
     closePopover();
     const gen = ++lookupGeneration;
     popoverOpenScrollY = window.scrollY;
@@ -888,6 +632,11 @@
     if (popupConfig.themePref === "light" || popupConfig.themePref === "dark") {
       card.setAttribute("data-theme", popupConfig.themePref);
     }
+
+    // Prevent clicks/releases inside the popover from re-triggering document listeners
+    ["mousedown", "mouseup", "dblclick"].forEach((evtName) => {
+      card.addEventListener(evtName, (ev) => ev.stopPropagation());
+    });
 
     const head = document.createElement("div");
     head.className = "gb-head";
@@ -909,7 +658,10 @@
     audioBtn.title = t("play_audio");
     audioBtn.setAttribute("aria-label", t("play_audio"));
     audioBtn.appendChild(createSvgPlayIcon());
-    audioBtn.addEventListener("click", () => playPopoverAudio(word));
+    audioBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      playPopoverAudio(word);
+    });
     headLeft.appendChild(audioBtn);
 
     const closeBtn = document.createElement("button");
@@ -948,6 +700,7 @@
     jotAddBtn.textContent = t("jot_and_add");
 
     async function handleJot(promoteNow, btn) {
+      if (teardownIfInvalidated()) return;
       btn.disabled = true;
       const orig = btn.textContent;
       btn.textContent = t("jotting");
@@ -982,11 +735,13 @@
     muteBtn.className = "gb-link-btn";
     muteBtn.textContent = t("mute_site", { host: hostName });
     muteBtn.addEventListener("click", async () => {
-      try {
-        await chrome.runtime.sendMessage({ type: "muteHost", host: hostName, muted: true });
-        await refreshPopupConfig();
-      } catch {
-        // Ignore
+      if (!teardownIfInvalidated()) {
+        try {
+          await chrome.runtime.sendMessage({ type: "muteHost", host: hostName, muted: true });
+          await refreshPopupConfig();
+        } catch {
+          // Ignore
+        }
       }
       closePopover();
     });
@@ -1001,7 +756,6 @@
 
     document.documentElement.appendChild(host);
     popoverHost = host;
-    popoverShadow = shadow;
     popoverCard = card;
     positionPopover(card, anchorRect);
 
@@ -1049,6 +803,7 @@
           addUsageBtn.className = "gb-btn";
           addUsageBtn.textContent = t("add_usage");
           addUsageBtn.addEventListener("click", async () => {
+            if (teardownIfInvalidated()) return;
             addUsageBtn.disabled = true;
             addUsageBtn.textContent = t("adding_usage");
             try {
@@ -1162,6 +917,7 @@
         aiBtn.className = "gb-btn";
         aiBtn.textContent = t("ai_explain");
         aiBtn.addEventListener("click", async () => {
+          if (teardownIfInvalidated()) return;
           aiBtn.disabled = true;
           aiBtn.textContent = t("ai_explaining");
           try {
@@ -1193,7 +949,7 @@
               });
               body.appendChild(errEl);
             }
-          } catch (err) {
+          } catch {
             aiBtn.disabled = false;
             aiBtn.textContent = t("ai_explain");
           }
@@ -1203,6 +959,7 @@
 
       positionPopover(card, anchorRect);
     } catch (err) {
+      if (teardownIfInvalidated()) return;
       if (gen !== lookupGeneration || !popoverCard) return;
       body.replaceChildren();
       const errEl = document.createElement("div");
@@ -1213,50 +970,68 @@
   }
 
   function shouldTriggerPopover(event, isDblClick) {
+    if (teardownIfInvalidated()) return false;
     if (!configLoaded || !popupConfig.configured) return false;
     if (popupConfig.popoverTrigger === "off") return false;
     if (popupConfig.popoverTrigger === "alt_dblclick" && !event.altKey) return false;
     if (isOwnGlossbookOrigin() || isHostMuted()) return false;
-    if (popoverHost && event.composedPath().includes(popoverHost)) return false;
+    if (isEventInsideAnyPopover(event)) return false;
     if (isEditableOrIgnoredTarget(event.target, isDblClick)) return false;
     return true;
   }
 
-  document.addEventListener("dblclick", (event) => {
-    if (mouseupTimer) {
-      clearTimeout(mouseupTimer);
-      mouseupTimer = null;
-    }
-    if (!shouldTriggerPopover(event, true)) return;
-    const payload = getCleanSelectionPayload();
-    if (!payload) return;
-    openLookupPopover(payload.word, payload.sentence, payload.rect);
-  });
-
-  document.addEventListener("mouseup", (event) => {
-    if (event.button !== 0 || event.detail >= 2) return;
-    if (popoverHost && event.composedPath().includes(popoverHost)) return;
-    if (!shouldTriggerPopover(event, false)) return;
-    if (mouseupTimer) clearTimeout(mouseupTimer);
-    mouseupTimer = setTimeout(() => {
-      mouseupTimer = null;
+  document.addEventListener(
+    "dblclick",
+    (event) => {
+      if (mouseupTimer) {
+        clearTimeout(mouseupTimer);
+        mouseupTimer = null;
+      }
+      if (!shouldTriggerPopover(event, true)) return;
       const payload = getCleanSelectionPayload();
       if (!payload) return;
       openLookupPopover(payload.word, payload.sentence, payload.rect);
-    }, 220);
-  });
+    },
+    { signal }
+  );
 
-  document.addEventListener("mousedown", (event) => {
-    if (!popoverHost) return;
-    if (event.composedPath().includes(popoverHost)) return;
-    closePopover();
-  });
+  document.addEventListener(
+    "mouseup",
+    (event) => {
+      if (event.button !== 0 || event.detail >= 2) return;
+      if (isEventInsideAnyPopover(event)) return;
+      if (!shouldTriggerPopover(event, false)) return;
+      if (mouseupTimer) clearTimeout(mouseupTimer);
+      mouseupTimer = setTimeout(() => {
+        mouseupTimer = null;
+        if (teardownIfInvalidated()) return;
+        const payload = getCleanSelectionPayload();
+        if (!payload) return;
+        openLookupPopover(payload.word, payload.sentence, payload.rect);
+      }, 220);
+    },
+    { signal }
+  );
 
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && popoverHost) {
+  document.addEventListener(
+    "mousedown",
+    (event) => {
+      if (!popoverHost) return;
+      if (isEventInsideAnyPopover(event)) return;
       closePopover();
-    }
-  });
+    },
+    { signal }
+  );
+
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && popoverHost) {
+        closePopover();
+      }
+    },
+    { signal }
+  );
 
   window.addEventListener(
     "scroll",
@@ -1265,6 +1040,6 @@
         closePopover();
       }
     },
-    { passive: true }
+    { passive: true, signal }
   );
 })();

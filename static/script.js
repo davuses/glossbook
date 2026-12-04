@@ -480,8 +480,8 @@ document.addEventListener("DOMContentLoaded", function () {
 const RECENT_ENTRIES_MAX = 10;
 
 function getRecentHistoryKey() {
-  const uid = (document.body && document.body.dataset && document.body.dataset.userId) || "0";
-  return "glossbook_recent_entries:" + uid;
+  const key = (document.body && document.body.dataset && document.body.dataset.accountKey) || "u0";
+  return "glossbook_recent_entries:" + key;
 }
 
 function getRecentEntries() {

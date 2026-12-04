@@ -49,7 +49,7 @@ from thesaurus import ThesaurusSense, fetch_thesaurus_senses, lookup_thesaurus
 
 
 ENTRY_TEXT_SEPARATOR = " - "
-EXTENSION_VERSION = "1.3.0"
+EXTENSION_VERSION = "1.3.1"
 
 
 def parse_entry_text(text: str) -> tuple[str, str]:

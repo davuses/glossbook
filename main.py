@@ -484,6 +484,16 @@ def set_language(
     return response
 
 
+@app.get("/privacy", response_class=HTMLResponse)
+async def privacy_policy_page(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="privacy.html.jinja",
+        context={},
+        headers={"Vary": "Cookie, Accept-Language"},
+    )
+
+
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(
     request: Request,

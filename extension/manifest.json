@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Glossbook Side Panel",
   "version": "1.3.1",
-  "description": "Instant dictionary popover, per-page scratchpad notes, AI definitions, quick dictionary search, and due-review badge for Glossbook.",
+  "description": "Instant dictionary popover, per-page notes, AI definitions, quick search, and due-review badge for Glossbook.",
   "permissions": [
     "sidePanel",
     "tabs",

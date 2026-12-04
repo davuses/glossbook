@@ -1,0 +1,72 @@
+{% extends "base.html.jinja" %}
+{% block title %}{% if lang == 'zh-CN' %}隐私政策 — Glossbook{% else %}Privacy Policy — Glossbook{% endif %}{% endblock title %}
+
+{% block body %}
+<main class="page-content" style="max-width: 720px; margin: 28px auto; padding: 0 18px 48px;">
+  <article class="card" style="padding: 24px 26px;">
+    {% if lang == 'zh-CN' %}
+    <h1 style="margin: 0 0 6px; font-family: var(--font-serif); font-size: 26px;">隐私政策</h1>
+    <p style="margin: 0 0 20px; color: var(--muted); font-size: 13.5px;">最后更新：2026-12-05 · 适用于 Glossbook 网页应用与 <strong>Glossbook Side Panel</strong> Chrome 扩展</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">1. 我们收集与处理的数据</h2>
+    <p>Glossbook 是一款个人英语词汇与阅读笔记工具。扩展仅在你主动使用时处理以下数据：</p>
+    <ul>
+      <li><strong>连接凭据：</strong>你配置的服务器地址（Server URL）与 API 令牌（API Token），仅保存在浏览器本地（<code>chrome.storage.local</code>），绝不上传至第三方或通过 <code>chrome.storage.sync</code> 同步。</li>
+      <li><strong>扩展偏好设置：</strong>明暗主题、界面语言、划词查词浮窗触发方式以及已静音网站列表，仅保存在浏览器本地。</li>
+      <li><strong>当前网页地址与标题：</strong>当你打开侧边栏或保存生词 / 笔记时，当前网页的规范化 URL 与标题会发送至你配置的 Glossbook 服务器，用于加载或保存该页面的笔记与词条。</li>
+      <li><strong>选中词句与语境：</strong>当你双击、划词查词、点击抓取或保存词条时，你选中的单词/短语及所在原句（或 YouTube 字幕句与时间点）会发送至你配置的 Glossbook 服务器。</li>
+    </ul>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">2. 数据使用方式</h2>
+    <p>所有数据仅用于实现核心学习功能：查词与显示你词库中的已有词条、保存网页随手记与生词、追加真实语境用例、在工具栏徽标显示待复习数量，以及在你主动点击「AI 解释 / AI 释义」时生成释义草稿。</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">3. 第三方服务</h2>
+    <ul>
+      <li><strong>发音播放：</strong>当你点击播放发音按钮时，浏览器会以无来源（<code>no-referrer</code>）方式请求词典语音音频，失败时回退至浏览器内置语音合成（SpeechSynthesis）。</li>
+      <li><strong>词典与可选 AI 服务：</strong>你配置的 Glossbook 服务器可能会代表你向 Merriam-Webster API 查询词典/同义词释义；仅当你主动点击 AI 释义功能且服务器配置了 Gemini API 时，选中的词与语境才会发送至 Google Gemini API。</li>
+      <li>扩展不包含任何广告、第三方分析 SDK 或跨站追踪脚本。</li>
+    </ul>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">4. 数据共享与出售</h2>
+    <p>我们<strong>不会</strong>向任何第三方出售、出租或共享你的个人数据，也不会将数据用于与核心词汇学习无关的用途。</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">5. 数据保留与删除控制</h2>
+    <p>你可以随时在 Glossbook 网页端删除任意词条、笔记或撤销扩展 API 令牌（<code>/account</code>），也可以在扩展设置中取消静音网站或关闭查词浮窗。卸载扩展会自动清除浏览器本地保存的所有扩展设置与令牌。</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">6. 政策更新与联系方式</h2>
+    <p>如隐私实践发生变化，我们将在此页面更新并标明最新日期。如有任何隐私问题，请联系：<a href="mailto:richardbaker3020@gmail.com">richardbaker3020@gmail.com</a>。</p>
+    {% else %}
+    <h1 style="margin: 0 0 6px; font-family: var(--font-serif); font-size: 26px;">Privacy Policy</h1>
+    <p style="margin: 0 0 20px; color: var(--muted); font-size: 13.5px;">Last updated: 2026-12-05 · Applies to the Glossbook web app and <strong>Glossbook Side Panel</strong> Chrome extension</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">1. Data We Collect &amp; Process</h2>
+    <p>Glossbook is a personal English vocabulary archive and reading companion. The Chrome extension processes only the data required for actions you initiate:</p>
+    <ul>
+      <li><strong>Connection credentials:</strong> Your configured Glossbook server URL and API token, stored locally in Chrome (<code>chrome.storage.local</code>) and sent only in the <code>Authorization</code> header to your configured Glossbook server. They are never synced via <code>chrome.storage.sync</code> or sent to any other party.</li>
+      <li><strong>Extension preferences:</strong> Your chosen theme, language, lookup popover trigger mode, and per-site muted host list, stored locally on your device.</li>
+      <li><strong>Page URL and title:</strong> When you open the Side Panel or save words/notes on a webpage, the canonical URL and page title are sent to your configured Glossbook server to load or save your per-page notes and captured words.</li>
+      <li><strong>Selected words and context sentences:</strong> When you double-click or select text to look up a word, grab a YouTube caption, or save a word, the selected word/phrase and surrounding context sentence (and YouTube timestamp if applicable) are sent to your configured Glossbook server.</li>
+    </ul>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">2. How Data Is Used</h2>
+    <p>Data is used exclusively to provide Glossbook's core vocabulary features: looking up definitions and matching your saved dictionary entries, saving per-page notes and real-world usage quotes, displaying your due-review badge count, and generating optional AI explanations when you explicitly click AI Explain or AI Draft.</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">3. Third-Party Services</h2>
+    <ul>
+      <li><strong>Pronunciation audio:</strong> When you click the audio button, the browser fetches pronunciation audio with <code>referrerPolicy="no-referrer"</code> and falls back to the browser's built-in SpeechSynthesis API.</li>
+      <li><strong>Dictionary &amp; optional AI lookups:</strong> Your configured Glossbook server may query Merriam-Webster APIs for definitions and synonyms. Only when you explicitly click AI Explain / AI Draft (and AI is enabled on your server) is the word and context sentence sent to the Google Gemini API.</li>
+      <li>The extension contains no ads, no third-party analytics, and no behavioral tracking.</li>
+    </ul>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">4. Data Sharing &amp; Sale</h2>
+    <p>We do <strong>not</strong> sell, rent, or transfer user data to third parties, and we never use user data for advertising, profiling, or purposes unrelated to Glossbook's core vocabulary functionality.</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">5. Data Retention &amp; User Controls</h2>
+    <p>You can edit or delete any saved word, note, or API token at any time from your Glossbook account (<code>/account</code>), export your full dictionary, mute specific sites, or disable the lookup popover in Settings. Uninstalling the extension removes all locally stored settings and tokens.</p>
+
+    <h2 style="font-size: 17px; margin: 20px 0 8px;">6. Changes &amp; Contact</h2>
+    <p>If this policy changes, we will update this page with a new revision date. For privacy questions or data requests, contact <a href="mailto:richardbaker3020@gmail.com">richardbaker3020@gmail.com</a>.</p>
+    {% endif %}
+  </article>
+</main>
+{% endblock body %}

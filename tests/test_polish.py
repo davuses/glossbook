@@ -854,6 +854,21 @@ async def test_changelog_page_and_bilingual_entries(client, admin_user):
     assert "发音跟读练习（录音对比）" in zh_resp.text
 
 
+async def test_public_privacy_policy_page(client):
+    en_resp = await client.get("/privacy")
+    assert en_resp.status_code == 200
+    assert "Privacy Policy" in en_resp.text
+    assert "Glossbook Side Panel" in en_resp.text
+    assert "richardbaker3020@gmail.com" in en_resp.text
+
+    zh_resp = await client.get(
+        "/privacy", headers={"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"}
+    )
+    assert zh_resp.status_code == 200
+    assert "隐私政策" in zh_resp.text
+    assert "richardbaker3020@gmail.com" in zh_resp.text
+
+
 
 
 

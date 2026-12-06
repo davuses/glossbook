@@ -721,8 +721,9 @@ async def test_extension_visibility_update_guide_and_version_parity(client, admi
     assert account.status_code == 200
     assert "Chrome Side Panel Extension" in account.text
     assert "Alt+Shift+D" in account.text
-    assert "Updating an existing install?" in account.text
-    assert "do not click Remove" in account.text
+    assert "Install from Chrome Web Store" in account.text
+    assert "Automatic updates:" in account.text
+    assert main.EXTENSION_STORE_URL in account.text
 
     note_resp = await client.get("/api/v1/page-note?url=https://example.com/vercheck")
     assert note_resp.status_code == 200

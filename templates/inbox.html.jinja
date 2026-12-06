@@ -97,8 +97,8 @@
         <h2>{{ t('inbox.empty_title') }}</h2>
         <p class="section-desc">{{ t('inbox.empty_desc') }}</p>
         <div class="form-actions">
-            <a class="button button-primary" href="/account#extension">{{ t('inbox.install_ext') }}</a>
-            <a class="button button-ghost" href="{{ extension_download_url }}" target="_blank" rel="noopener noreferrer">{{ t('inbox.download_zip') }}</a>
+            <a class="button button-primary" href="{{ extension_store_url }}" target="_blank" rel="noopener noreferrer">{{ t('inbox.install_ext_cws') }}</a>
+            <a class="button button-ghost" href="/account#extension">{{ t('inbox.ext_setup_guide') }}</a>
         </div>
     </section>
 
@@ -977,6 +977,55 @@ document.addEventListener("DOMContentLoaded", function () {
         return prefix + tokens.slice(lo, hi).join(" ") + suffix;
     }
 
+    const QC_STOP_WORDS = new Set([
+        "a", "an", "the", "this", "that", "these", "those", "some", "any", "every",
+        "each", "all", "both", "no", "my", "your", "his", "her", "its", "our", "their",
+        "mine", "yours", "ours", "theirs",
+        "i", "me", "myself", "you", "yourself", "yourselves", "he", "him", "himself",
+        "she", "herself", "it", "itself", "we", "us", "ourselves", "they", "them",
+        "themselves", "who", "whom", "whose", "which", "what",
+        "am", "is", "are", "was", "were", "be", "been", "being",
+        "have", "has", "had", "having", "do", "does", "did", "doing",
+        "will", "would", "shall", "should", "can", "could", "may", "might", "must",
+        "i'm", "i've", "i'll", "i'd", "you're", "you've", "you'll", "you'd",
+        "he's", "he'll", "he'd", "she's", "she'll", "she'd", "it's", "it'll",
+        "we're", "we've", "we'll", "we'd", "they're", "they've", "they'll", "they'd",
+        "that's", "there's", "here's", "what's", "who's", "where's", "when's", "why's", "how's",
+        "let's", "don't", "doesn't", "didn't", "isn't", "aren't", "wasn't", "weren't",
+        "haven't", "hasn't", "hadn't", "won't", "wouldn't", "can't", "couldn't",
+        "shouldn't", "mustn't", "ain't",
+        "in", "on", "at", "to", "for", "of", "with", "by", "from", "as",
+        "into", "onto", "about", "over", "under", "up", "down", "out", "off",
+        "and", "or", "but", "nor", "so", "yet", "if", "than", "then",
+        "because", "while", "when", "where", "why", "how",
+        "not", "just", "very", "too", "also", "here", "there", "now",
+        "yes", "yeah", "yep", "ok", "okay", "oh", "um", "uh", "ah", "well",
+    ]);
+
+    function isQcStopWord(rawToken) {
+        const clean = stripEdgePunct(rawToken).replace(/\u2019/g, "'").toLowerCase();
+        if (!clean || clean.length <= 1 || /^\d+$/.test(clean)) return true;
+        return QC_STOP_WORDS.has(clean);
+    }
+
+    function syncQcChipStates() {
+        if (!qcWordsEl) return;
+        const sel = qcState.selectedIndices;
+        const prevIdx = sel.length ? sel[0] - 1 : -1;
+        const nextIdx = sel.length ? sel[sel.length - 1] + 1 : -1;
+        qcWordsEl.querySelectorAll(".inbox-qc-word").forEach((el) => {
+            const elIdx = Number(el.dataset.idx);
+            const isSelected = sel.indexOf(elIdx) !== -1;
+            const isStop = el.dataset.stopword === "1";
+            const isExtendable = isStop && !isSelected && (elIdx === prevIdx || elIdx === nextIdx);
+            el.classList.toggle("is-selected", isSelected);
+            el.classList.toggle("is-extendable", isExtendable);
+            if (isStop) {
+                el.tabIndex = (isSelected || isExtendable) ? 0 : -1;
+            }
+        });
+    }
+
     function renderSnippetTokens(snippetText) {
         if (!qcSnippetBox || !qcWordsEl) return;
         qcWordsEl.textContent = "";
@@ -988,26 +1037,31 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
         tokens.forEach((tok, idx) => {
+            const isStop = isQcStopWord(tok);
             const btn = document.createElement("button");
             btn.type = "button";
-            btn.className = "inbox-qc-word";
+            btn.className = isStop ? "inbox-qc-word is-stopword" : "inbox-qc-word";
             btn.dataset.idx = String(idx);
+            btn.dataset.stopword = isStop ? "1" : "0";
+            if (isStop) btn.tabIndex = -1;
             btn.textContent = tok;
             btn.addEventListener("click", () => {
                 const sel = qcState.selectedIndices;
-                if (sel.length && idx === sel[sel.length - 1] + 1) {
+                const isAdjacentRight = sel.length && idx === sel[sel.length - 1] + 1;
+                const isAdjacentLeft = sel.length && idx === sel[0] - 1;
+                if (isStop && !isAdjacentRight && !isAdjacentLeft) {
+                    return;
+                }
+                if (isAdjacentRight) {
                     sel.push(idx);
-                } else if (sel.length && idx === sel[0] - 1) {
+                } else if (isAdjacentLeft) {
                     sel.unshift(idx);
                 } else if (sel.length === 1 && sel[0] === idx) {
                     sel.length = 0;
                 } else {
                     qcState.selectedIndices = [idx];
                 }
-                qcWordsEl.querySelectorAll(".inbox-qc-word").forEach((el) => {
-                    const elIdx = Number(el.dataset.idx);
-                    el.classList.toggle("is-selected", qcState.selectedIndices.indexOf(elIdx) !== -1);
-                });
+                syncQcChipStates();
                 if (qcState.selectedIndices.length) {
                     const phrase = qcState.selectedIndices
                         .map((i) => stripEdgePunct(tokens[i]))
@@ -1596,11 +1650,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         qcWordInput.focus();
                     }
                     qcState.selectedIndices = [];
-                    if (qcWordsEl) {
-                        qcWordsEl.querySelectorAll(".inbox-qc-word.is-selected").forEach((el) => {
-                            el.classList.remove("is-selected");
-                        });
-                    }
+                    syncQcChipStates();
                     showToast(uiText("inbox_qc_saved_toast", null, "Saved to Inbox"));
                 })
                 .catch((err) => {

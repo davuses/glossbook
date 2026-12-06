@@ -680,14 +680,16 @@ async def test_extension_onboarding_dismisses_after_token_created(admin_user):
         dash_before = await bob_c.get("/")
         assert dash_before.status_code == 200
         assert "extension-promo-card" in dash_before.text
-        assert main.EXTENSION_DOWNLOAD_URL in dash_before.text
+        assert main.EXTENSION_STORE_URL in dash_before.text
         assert 'href="/account#extension"' in dash_before.text
 
         acct_before = await bob_c.get("/account")
         assert '<details class="extension-guide" open>' in acct_before.text
+        assert main.EXTENSION_STORE_URL in acct_before.text
         assert main.EXTENSION_DOWNLOAD_URL in acct_before.text
 
         inbox_empty = await bob_c.get("/inbox")
+        assert main.EXTENSION_STORE_URL in inbox_empty.text
         assert 'href="/account#extension"' in inbox_empty.text
 
         # Creating an API token dismisses the dashboard promo and collapses the guide

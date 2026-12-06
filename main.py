@@ -149,6 +149,9 @@ auth_settings = get_auth_settings()
 
 INVITE_TTL_SECONDS = 7 * 24 * 60 * 60
 PASSWORD_RESET_TTL_SECONDS = 24 * 60 * 60
+EXTENSION_STORE_URL = (
+    "https://chromewebstore.google.com/detail/bbflhibkimpjkeangmmdnaeiicgfeefn"
+)
 EXTENSION_DOWNLOAD_URL = (
     f"https://github.com/davuses/glossbook/releases/download/"
     f"extension-v{EXTENSION_VERSION}/glossbook-extension-v{EXTENSION_VERSION}.zip"
@@ -226,6 +229,7 @@ templates = Jinja2Templates(
 )
 templates.env.globals["static_url"] = static_url
 templates.env.globals["extension_version"] = EXTENSION_VERSION
+templates.env.globals["extension_store_url"] = EXTENSION_STORE_URL
 templates.env.globals["extension_download_url"] = EXTENSION_DOWNLOAD_URL
 templates.env.globals["latest_changelog_id"] = LATEST_CHANGELOG_ID
 

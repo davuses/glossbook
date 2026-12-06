@@ -1,8 +1,11 @@
 # Chrome Web Store Listing — Glossbook Side Panel
 
-> Last Updated: 2026-12-05
+> Last Updated: 2026-12-07
 
 ## Store Listing
+
+**Store Listing URL**
+`https://chromewebstore.google.com/detail/bbflhibkimpjkeangmmdnaeiicgfeefn`
 
 **Extension Name**
 Glossbook Side Panel
@@ -128,7 +131,7 @@ English
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.3.1 | 2026-12-05 | Initial Chrome Web Store submission: MW Collegiate Dictionary lookup, Double-Click / Selection Lookup Popover, per-page Side Panel notes & capture, YouTube timestamp capture, AI Explain/Draft, Glossbook Search, and due-review badge. | Draft |
+| 1.3.1 | 2026-12-05 | Initial Chrome Web Store submission: MW Collegiate Dictionary lookup, Double-Click / Selection Lookup Popover, per-page Side Panel notes & capture, YouTube timestamp capture, AI Explain/Draft, Glossbook Search, and due-review badge. | Published |
 
 ---
 

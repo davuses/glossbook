@@ -63,15 +63,17 @@
             <li><strong>{{ t('account.ext_feat_notes_title') }}</strong> {{ t('account.ext_feat_notes_desc') }}</li>
         </ul>
 
+        <div class="form-actions extension-store-cta">
+            <a class="button button-primary" href="{{ extension_store_url }}" target="_blank" rel="noopener noreferrer">{{ t('account.ext_cws_cta') }}</a>
+        </div>
+
         <details class="extension-guide"{% if not api_tokens %} open{% endif %}>
             <summary>{{ t('account.ext_guide_summary', version=extension_version) }}</summary>
             <ol class="extension-steps">
-                <li><a href="{{ extension_download_url }}" target="_blank" rel="noopener noreferrer">{{ t('account.ext_step1_link', version=extension_version) }}</a> {{ t('account.ext_step1_after') }}</li>
-                <li>{{ t('account.ext_step2_before') }} <code>chrome://extensions</code> {{ t('account.ext_step2_mid') }} <strong>{{ t('account.ext_step2_bold') }}</strong> {{ t('account.ext_step2_after') }}</li>
-                <li>{{ t('account.ext_step3_before') }} <strong>{{ t('account.ext_step3_bold') }}</strong> {{ t('account.ext_step3_after') }} <code>manifest.json</code>{{ t('account.ext_step3_end') }}</li>
+                <li>{{ t('account.ext_cws_step1_before') }} <a href="{{ extension_store_url }}" target="_blank" rel="noopener noreferrer">{{ t('account.ext_cws_step1_link') }}</a> {{ t('account.ext_cws_step1_mid') }} <strong>{{ t('account.ext_cws_step1_bold') }}</strong>{{ t('account.ext_cws_step1_end') }}</li>
                 <li>{{ t('account.ext_step4_before') }} <strong>{{ t('account.ext_step4_settings') }}</strong>{{ t('account.ext_step4_mid') }} <code>{{ server_url }}</code> {{ t('account.ext_step4_and') }} <strong>{{ t('account.ext_step4_save') }}</strong>{{ t('account.ext_step4_end') }}</li>
             </ol>
-            <p class="field-hint"><strong>{{ t('account.ext_update_tip_title') }}</strong> {{ t('account.ext_update_tip_body') }}</p>
+            <p class="field-hint"><strong>{{ t('account.ext_cws_auto_title') }}</strong> {{ t('account.ext_cws_auto_body') }} <a href="{{ extension_download_url }}" target="_blank" rel="noopener noreferrer">{{ t('account.ext_manual_zip_link', version=extension_version) }}</a>{{ t('account.ext_manual_zip_after') }}</p>
         </details>
 
         <hr class="account-divider">

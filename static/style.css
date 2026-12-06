@@ -2219,6 +2219,10 @@ body.page-narrow .app-main > article {
   max-width: 64ch;
 }
 
+.extension-store-cta {
+  margin-bottom: 14px;
+}
+
 .extension-guide {
   padding: 14px 16px;
   border: 1px solid var(--border-subtle);
@@ -3551,9 +3555,35 @@ th.visit-col {
   border-color: var(--accent);
 }
 
+.inbox-qc-word.is-stopword {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 3px;
+  cursor: default;
+}
+
+.inbox-qc-word.is-stopword:hover {
+  border-color: transparent;
+}
+
+.inbox-qc-word.is-stopword.is-extendable {
+  cursor: pointer;
+  padding: 4px 6px;
+  border-style: dashed;
+  border-color: var(--border-subtle);
+  color: var(--text);
+}
+
+.inbox-qc-word.is-stopword.is-extendable:hover {
+  border-color: var(--accent);
+}
+
 .inbox-qc-word.is-selected {
   background: var(--accent);
   border-color: var(--accent);
+  border-style: solid;
+  padding: 4px 8px;
   color: #fff;
   font-weight: 700;
 }

@@ -6,6 +6,31 @@ from typing import Any
 
 CHANGELOG_ENTRIES: list[dict[str, Any]] = [
     {
+        "id": "2026-12-07-cws-launch-mobile-yt-capture",
+        "date": "2026-12-07",
+        "tag": "new",
+        "en": {
+            "title": "Chrome Web Store Launch & Mobile YouTube Transcript Capture",
+            "summary": "Install Glossbook Side Panel directly from the Chrome Web Store with automatic updates, and capture YouTube vocabulary on mobile with one-tap transcript word chips.",
+            "items": [
+                "Published on the Chrome Web Store: Glossbook Side Panel v1.3.1 is now a 1-click install with automatic updates — linked directly from Today Desk, /account#extension, and /inbox.",
+                "Mobile Quick Link Capture on /inbox: paste any YouTube or webpage link (even raw share-sheet text) to resolve the title automatically and group multiple words under the same page or video.",
+                "YouTube Transcript Context Capture: links with a timestamp (?t=) fetch the surrounding captions with −10s / mm:ss / +10s fine-tuning so you can grab the exact spoken quote.",
+                "Smart tappable word chips: common stop words (the, a, is, you, with…) stay quiet inline so real vocabulary words stand out, while adjacent stop words light up on demand so you can still tap through phrasal verbs like come up with.",
+            ],
+        },
+        "zh-CN": {
+            "title": "Chrome 应用商店正式上架与移动端 YouTube 字幕抓词",
+            "summary": "现可从 Chrome 应用商店一键安装并自动更新 Glossbook 侧边栏扩展；收集箱新增移动端快捷链接收集与 YouTube 字幕点选抓词。",
+            "items": [
+                "上架 Chrome 应用商店：Glossbook Side Panel v1.3.1 现支持一键安装与自动更新，在「今日」页、/account#extension 与收集箱均可直达商店页面。",
+                "收集箱移动端快捷链接收集：粘贴任意 YouTube 或网页链接（支持直接粘贴手机分享文本），自动解析标题并将同一视频/网页下收集的多个生词自动归组。",
+                "YouTube 字幕语境抓取：带时间点（?t=）的链接会自动拉取对应片段字幕，并支持 −10s / mm:ss / +10s 微调，快速截取原声例句。",
+                "智能点选词条芯片：常见功能词（the、a、is、you、with 等）静默弱化，让核心生词一目了然；选中单词后相邻功能词会自动变为可点选状态，轻松拼出 come up with 等短语动词。",
+            ],
+        },
+    },
+    {
         "id": "2026-12-04-extension-v130-mw-onpage-popover",
         "date": "2026-12-04",
         "tag": "new",

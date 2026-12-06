@@ -14,7 +14,76 @@
 {% block body %}
 {{ page_header(title=t('inbox.title'), subtitle=t('inbox.subtitle'), active="inbox", show_add=True) }}
 
-<main class="inbox-page" id="inbox-main">
+<main class="inbox-page" id="inbox-main" data-ai-enabled="{{ '1' if ai_enabled else '0' }}">
+    <section class="inbox-quick-capture" id="inbox-quick-capture">
+        <div class="inbox-qc-head">
+            <h2 class="inbox-qc-title">{{ t('inbox.qc_title') }}</h2>
+            <button type="button" class="button button-ghost button-sm" id="qc-clear-btn" hidden>{{ t('inbox.qc_clear') }}</button>
+        </div>
+        <form id="qc-form" class="inbox-qc-form" novalidate>
+            <div class="inbox-qc-url-row">
+                <label class="sr-only" for="qc-url">{{ t('inbox.qc_url_label') }}</label>
+                <input type="text"
+                    id="qc-url"
+                    name="url"
+                    inputmode="url"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="{{ t('inbox.qc_url_placeholder') }}"
+                    required>
+            </div>
+
+            <div class="inbox-qc-meta" id="qc-meta" hidden>
+                <div class="inbox-qc-meta-info">
+                    <span class="inbox-qc-video-title" id="qc-video-title"></span>
+                    <span class="inbox-qc-group-badge" id="qc-group-badge" hidden></span>
+                </div>
+                <div class="inbox-qc-ts-controls">
+                    <label class="inbox-qc-ts-label" for="qc-ts">{{ t('inbox.qc_ts_label') }}</label>
+                    <button type="button" class="button button-ghost button-sm inbox-qc-nudge" id="qc-ts-minus" aria-label="-10s">−10s</button>
+                    <input type="text"
+                        id="qc-ts"
+                        name="ts"
+                        class="inbox-qc-ts-input"
+                        inputmode="text"
+                        autocomplete="off"
+                        placeholder="{{ t('inbox.qc_ts_placeholder') }}">
+                    <button type="button" class="button button-ghost button-sm inbox-qc-nudge" id="qc-ts-plus" aria-label="+10s">+10s</button>
+                </div>
+            </div>
+
+            <p class="inbox-qc-status" id="qc-status" aria-live="polite" hidden></p>
+
+            <div class="inbox-qc-snippet-box" id="qc-snippet-box" hidden>
+                <p class="inbox-qc-snippet-hint">{{ t('inbox.qc_snippet_hint') }}</p>
+                <div class="inbox-qc-words" id="qc-words"></div>
+            </div>
+
+            <div class="inbox-qc-entry-row">
+                <div class="inbox-qc-word-wrap">
+                    <label class="sr-only" for="qc-word">{{ t('inbox.qc_word_label') }}</label>
+                    <input type="text"
+                        id="qc-word"
+                        name="word"
+                        autocomplete="off"
+                        placeholder="{{ t('inbox.qc_word_placeholder') }}"
+                        required>
+                </div>
+                <button type="submit" class="button button-primary" id="qc-save-btn">{{ t('inbox.qc_save') }}</button>
+            </div>
+
+            <div class="inbox-qc-context-row">
+                <label class="sr-only" for="qc-context">{{ t('inbox.qc_context_label') }}</label>
+                <textarea id="qc-context"
+                    name="context"
+                    rows="2"
+                    placeholder="{{ t('inbox.qc_context_placeholder') }}"></textarea>
+            </div>
+
+            <p class="form-error inbox-qc-error" id="qc-error" role="alert" hidden></p>
+        </form>
+    </section>
+
     <div class="inbox-top-bar">
         <p class="inbox-shortcuts-hint"{% if not page_notes %} hidden{% endif %} id="inbox-shortcuts-hint">{{ t('inbox.shortcuts_hint') }}</p>
         <div class="inbox-toolbar" id="inbox-toolbar"{% if not promoted_count %} hidden{% endif %}>
@@ -428,283 +497,335 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    document.querySelectorAll(".inbox-collapse-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const bodyId = btn.getAttribute("aria-controls");
-            const body = bodyId ? document.getElementById(bodyId) : null;
-            if (!body) return;
-            const expanded = btn.getAttribute("aria-expanded") === "true";
-            btn.setAttribute("aria-expanded", String(!expanded));
-            body.hidden = expanded;
-            if (expanded && focusedItem && body.contains(focusedItem)) {
-                setFocusedItem(null, { scroll: false });
-            }
-            btn.textContent = expanded
-                ? uiText("inbox_expand", null, "Expand")
-                : uiText("inbox_collapse", null, "Collapse");
-        });
-    });
+    function bindInboxItem(li) {
+        if (!li || li.dataset.boundItem === "1") return;
+        li.dataset.boundItem = "1";
+        li.addEventListener("click", () => setFocusedItem(li, { scroll: false }));
 
-    document.querySelectorAll(".inbox-audio-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            playWordPronunciation(btn.dataset.word || "", btn);
-        });
-    });
+        const audioBtn = li.querySelector(".inbox-audio-btn");
+        if (audioBtn) {
+            audioBtn.addEventListener("click", () => {
+                playWordPronunciation(audioBtn.dataset.word || "", audioBtn);
+            });
+        }
 
-    document.querySelectorAll(".inbox-append-usage").forEach(bindAppendUsageButton);
+        const appendBtn = li.querySelector(".inbox-append-usage");
+        if (appendBtn) bindAppendUsageButton(appendBtn);
 
-    document.querySelectorAll(".inbox-promote-one").forEach((btn) => {
-        btn.addEventListener("click", () => promoteIds([Number(btn.dataset.itemId)], btn));
-    });
+        const promoteOneBtn = li.querySelector(".inbox-promote-one");
+        if (promoteOneBtn) {
+            promoteOneBtn.addEventListener("click", () => promoteIds([Number(promoteOneBtn.dataset.itemId)], promoteOneBtn));
+        }
 
-    document.querySelectorAll(".inbox-promote-all").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const ids = (btn.dataset.itemIds || "").split(",").map(Number).filter(Boolean);
-            if (ids.length) promoteIds(ids, btn);
-        });
-    });
-
-    document.querySelectorAll(".inbox-lookup-toggle").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const li = btn.closest(".inbox-item");
-            if (!li) return;
-            const panel = li.querySelector(".inbox-lookup-panel");
-            if (!panel) return;
-            if (!panel.hidden) {
-                panel.hidden = true;
-                return;
-            }
-            panel.hidden = false;
-            panel.textContent = uiText("inbox_looking_up", null, "Looking up…");
-            const word = li.dataset.word || "";
-            const itemId = li.dataset.itemId;
-            fetchJson("/api/v1/lookup?word=" + encodeURIComponent(word))
-                .then((data) => {
-                    panel.textContent = "";
-                    const senses = Array.isArray(data.senses) ? data.senses.slice(0, 4) : [];
-                    if (!senses.length) {
-                        const empty = document.createElement("p");
-                        empty.className = "quiz-empty";
-                        empty.textContent = uiText("inbox_no_senses", null, "No thesaurus senses found.");
-                        panel.appendChild(empty);
-                        return;
-                    }
-                    senses.forEach((sense) => {
-                        const row = document.createElement("div");
-                        row.className = "inbox-lookup-sense";
-                        const text = document.createElement("span");
-                        const pos = sense.part_of_speech ? "(" + sense.part_of_speech + ") " : "";
-                        text.textContent = pos + (sense.meaning || "");
-                        row.appendChild(text);
-                        if (sense.meaning && !li.classList.contains("is-promoted")) {
-                            const useBtn = document.createElement("button");
-                            useBtn.type = "button";
-                            useBtn.className = "button button-ghost button-sm";
-                            useBtn.textContent = uiText("inbox_use_sense", null, "+ Use");
-                            useBtn.addEventListener("click", () => {
-                                useBtn.disabled = true;
-                                const formatted = pos + sense.meaning;
-                                const prevDef = (li.dataset.definition || "").trim();
-                                const nextDef = prevDef ? prevDef + "\n" + formatted : formatted;
-                                fetchJson("/api/v1/page-note/items/" + encodeURIComponent(itemId), {
-                                    method: "PATCH",
-                                    headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
-                                    body: JSON.stringify({
-                                        word: li.dataset.word || "",
-                                        context: li.dataset.context || "",
-                                        definition_text: nextDef,
-                                    }),
-                                })
-                                    .then(() => {
-                                        applyItemUpdateToDom(li, li.dataset.word || "", li.dataset.context || "", nextDef);
-                                        showToast(uiText("inbox_updated_toast", null, "Item updated"));
-                                    })
-                                    .catch(() => {
-                                        showItemError(itemId, uiText("inbox_err_update", null, "Failed to update item."));
-                                    })
-                                    .finally(() => {
-                                        useBtn.disabled = false;
-                                    });
-                            });
-                            row.appendChild(useBtn);
+        const lookupBtn = li.querySelector(".inbox-lookup-toggle");
+        if (lookupBtn) {
+            lookupBtn.addEventListener("click", () => {
+                const panel = li.querySelector(".inbox-lookup-panel");
+                if (!panel) return;
+                if (!panel.hidden) {
+                    panel.hidden = true;
+                    return;
+                }
+                panel.hidden = false;
+                panel.textContent = uiText("inbox_looking_up", null, "Looking up…");
+                const word = li.dataset.word || "";
+                const itemId = li.dataset.itemId;
+                fetchJson("/api/v1/lookup?word=" + encodeURIComponent(word))
+                    .then((data) => {
+                        panel.textContent = "";
+                        const senses = Array.isArray(data.senses) ? data.senses.slice(0, 4) : [];
+                        if (!senses.length) {
+                            const empty = document.createElement("p");
+                            empty.className = "quiz-empty";
+                            empty.textContent = uiText("inbox_no_senses", null, "No thesaurus senses found.");
+                            panel.appendChild(empty);
+                            return;
                         }
-                        panel.appendChild(row);
+                        senses.forEach((sense) => {
+                            const row = document.createElement("div");
+                            row.className = "inbox-lookup-sense";
+                            const text = document.createElement("span");
+                            const pos = sense.part_of_speech ? "(" + sense.part_of_speech + ") " : "";
+                            text.textContent = pos + (sense.meaning || "");
+                            row.appendChild(text);
+                            if (sense.meaning && !li.classList.contains("is-promoted")) {
+                                const useBtn = document.createElement("button");
+                                useBtn.type = "button";
+                                useBtn.className = "button button-ghost button-sm";
+                                useBtn.textContent = uiText("inbox_use_sense", null, "+ Use");
+                                useBtn.addEventListener("click", () => {
+                                    useBtn.disabled = true;
+                                    const formatted = pos + sense.meaning;
+                                    const prevDef = (li.dataset.definition || "").trim();
+                                    const nextDef = prevDef ? prevDef + "\n" + formatted : formatted;
+                                    fetchJson("/api/v1/page-note/items/" + encodeURIComponent(itemId), {
+                                        method: "PATCH",
+                                        headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
+                                        body: JSON.stringify({
+                                            word: li.dataset.word || "",
+                                            context: li.dataset.context || "",
+                                            definition_text: nextDef,
+                                        }),
+                                    })
+                                        .then(() => {
+                                            applyItemUpdateToDom(li, li.dataset.word || "", li.dataset.context || "", nextDef);
+                                            showToast(uiText("inbox_updated_toast", null, "Item updated"));
+                                        })
+                                        .catch(() => {
+                                            showItemError(itemId, uiText("inbox_err_update", null, "Failed to update item."));
+                                        })
+                                        .finally(() => {
+                                            useBtn.disabled = false;
+                                        });
+                                });
+                                row.appendChild(useBtn);
+                            }
+                            panel.appendChild(row);
+                        });
+                    })
+                    .catch(() => {
+                        panel.textContent = uiText("synonyms_error", null, "Thesaurus lookup temporarily unavailable.");
                     });
-                })
-                .catch(() => {
-                    panel.textContent = uiText("synonyms_error", null, "Thesaurus lookup temporarily unavailable.");
-                });
-        });
-    });
+            });
+        }
 
-    document.querySelectorAll(".inbox-edit-toggle").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const li = btn.closest(".inbox-item");
-            if (!li) return;
-            const form = li.querySelector(".inbox-edit-form");
-            if (!form) return;
-            form.hidden = !form.hidden;
-            if (!form.hidden) {
-                const wordInput = form.querySelector('input[name="word"]');
-                if (wordInput) wordInput.focus();
-            }
-        });
-    });
+        const editToggleBtn = li.querySelector(".inbox-edit-toggle");
+        if (editToggleBtn) {
+            editToggleBtn.addEventListener("click", () => {
+                const form = li.querySelector(".inbox-edit-form");
+                if (!form) return;
+                form.hidden = !form.hidden;
+                if (!form.hidden) {
+                    const wordInput = form.querySelector('input[name="word"]');
+                    if (wordInput) wordInput.focus();
+                }
+            });
+        }
 
-    document.querySelectorAll(".inbox-edit-cancel").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const form = btn.closest(".inbox-edit-form");
-            if (form) form.hidden = true;
-        });
-    });
+        const editCancelBtn = li.querySelector(".inbox-edit-cancel");
+        if (editCancelBtn) {
+            editCancelBtn.addEventListener("click", () => {
+                const form = li.querySelector(".inbox-edit-form");
+                if (form) form.hidden = true;
+            });
+        }
 
-    document.querySelectorAll(".inbox-ai-draft").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const li = btn.closest(".inbox-item");
-            if (!li || btn.disabled) return;
-            const itemId = li.dataset.itemId;
-            const form = li.querySelector(".inbox-edit-form");
-            const wordInput = form && form.querySelector('input[name="word"]');
-            const ctxInput = form && form.querySelector('textarea[name="context"]');
-            const defInput = form && form.querySelector('textarea[name="definition_text"]');
-            const word = ((wordInput && wordInput.value) || li.dataset.word || "").trim();
-            const context = ((ctxInput && ctxInput.value) || li.dataset.context || "").trim();
-            if (!word) return;
+        const aiDraftBtn = li.querySelector(".inbox-ai-draft");
+        if (aiDraftBtn) {
+            aiDraftBtn.addEventListener("click", () => {
+                if (aiDraftBtn.disabled) return;
+                const itemId = li.dataset.itemId;
+                const form = li.querySelector(".inbox-edit-form");
+                const wordInput = form && form.querySelector('input[name="word"]');
+                const ctxInput = form && form.querySelector('textarea[name="context"]');
+                const defInput = form && form.querySelector('textarea[name="definition_text"]');
+                const word = ((wordInput && wordInput.value) || li.dataset.word || "").trim();
+                const context = ((ctxInput && ctxInput.value) || li.dataset.context || "").trim();
+                if (!word) return;
 
-            const origLabel = btn.textContent;
-            btn.disabled = true;
-            btn.textContent = uiText("ai_drafting", null, "Drafting…");
-            showItemError(itemId, "");
+                const origLabel = aiDraftBtn.textContent;
+                aiDraftBtn.disabled = true;
+                aiDraftBtn.textContent = uiText("ai_drafting", null, "Drafting…");
+                showItemError(itemId, "");
 
-            requestAiDraft({ word: word, context: context, compact: true })
-                .then((data) => {
-                    if (form) form.hidden = false;
-                    let draftText = (data.definition_md || "").trim();
-                    if (data.nuance_note && data.nuance_note.trim()) {
-                        draftText = draftText ? draftText + "\n" + data.nuance_note.trim() : data.nuance_note.trim();
-                    }
-                    if (defInput && draftText) {
-                        defInput.value = draftText;
-                    }
-                    if (defInput) defInput.focus();
-                    showToast(uiText("ai_draft_ready", null, "AI draft ready — review and save"));
-                })
-                .catch((err) => {
-                    showItemError(itemId, (err && err.message) || uiText("ai_draft_failed", null, "Could not generate AI draft."));
-                })
-                .finally(() => {
-                    btn.disabled = false;
-                    btn.textContent = origLabel;
-                });
-        });
-    });
+                requestAiDraft({ word: word, context: context, compact: true })
+                    .then((data) => {
+                        if (form) form.hidden = false;
+                        let draftText = (data.definition_md || "").trim();
+                        if (data.nuance_note && data.nuance_note.trim()) {
+                            draftText = draftText ? draftText + "\n" + data.nuance_note.trim() : data.nuance_note.trim();
+                        }
+                        if (defInput && draftText) {
+                            defInput.value = draftText;
+                        }
+                        if (defInput) defInput.focus();
+                        showToast(uiText("ai_draft_ready", null, "AI draft ready — review and save"));
+                    })
+                    .catch((err) => {
+                        showItemError(itemId, (err && err.message) || uiText("ai_draft_failed", null, "Could not generate AI draft."));
+                    })
+                    .finally(() => {
+                        aiDraftBtn.disabled = false;
+                        aiDraftBtn.textContent = origLabel;
+                    });
+            });
+        }
 
-    document.querySelectorAll(".inbox-edit-form").forEach((form) => {
-        form.addEventListener("submit", (event) => {
-            event.preventDefault();
-            const li = form.closest(".inbox-item");
-            if (!li) return;
-            const itemId = li.dataset.itemId;
-            const word = form.querySelector('input[name="word"]').value.trim();
-            const context = form.querySelector('textarea[name="context"]').value;
-            const definitionText = form.querySelector('textarea[name="definition_text"]').value;
-            if (!word) {
-                showItemError(itemId, uiText("inbox_err_word_empty", null, "Word cannot be empty."));
-                return;
-            }
-            const submitBtn = form.querySelector('button[type="submit"]');
-            if (submitBtn) submitBtn.disabled = true;
-            showItemError(itemId, "");
-            fetchJson("/api/v1/page-note/items/" + encodeURIComponent(itemId), {
-                method: "PATCH",
-                headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
-                body: JSON.stringify({
-                    word: word,
-                    context: context,
-                    definition_text: definitionText,
-                }),
-            })
-                .then((data) => {
-                    const updated = (data && data.item) || null;
-                    const finalWord = updated ? updated.word : word;
-                    const finalCtx = updated ? updated.context : context;
-                    const finalDef = updated ? updated.definition_text : definitionText;
-                    applyItemUpdateToDom(li, finalWord, finalCtx, finalDef);
-                    if (updated && Array.isArray(updated.existing_entry_ids)) {
-                        syncExistingAndAppendControls(li, updated.existing_entry_ids, finalCtx);
-                    }
-                    form.hidden = true;
-                    if (submitBtn) submitBtn.disabled = false;
-                    showToast(uiText("inbox_updated_toast", null, "Item updated"));
-                })
-                .catch((err) => {
-                    console.error(err);
-                    showItemError(itemId, uiText("inbox_err_update", null, "Failed to update item."));
-                    if (submitBtn) submitBtn.disabled = false;
-                });
-        });
-    });
-
-    document.querySelectorAll(".inbox-delete-one").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            confirmDialog(
-                uiText("inbox_confirm_delete_item", null, "Remove this captured item?"),
-                { danger: true }
-            ).then((ok) => {
-                if (!ok) return;
-                const li = btn.closest(".inbox-item");
-                const card = btn.closest(".inbox-note-card");
-                const itemsBefore = getVisibleItems();
-                const idx = li ? itemsBefore.indexOf(li) : -1;
-                fetchJson("/api/v1/page-note/items/" + encodeURIComponent(btn.dataset.itemId), {
-                    method: "DELETE",
-                    headers: csrfHeaders(),
+        const editForm = li.querySelector(".inbox-edit-form");
+        if (editForm) {
+            editForm.addEventListener("submit", (event) => {
+                event.preventDefault();
+                const itemId = li.dataset.itemId;
+                const word = editForm.querySelector('input[name="word"]').value.trim();
+                const context = editForm.querySelector('textarea[name="context"]').value;
+                const definitionText = editForm.querySelector('textarea[name="definition_text"]').value;
+                if (!word) {
+                    showItemError(itemId, uiText("inbox_err_word_empty", null, "Word cannot be empty."));
+                    return;
+                }
+                const submitBtn = editForm.querySelector('button[type="submit"]');
+                if (submitBtn) submitBtn.disabled = true;
+                showItemError(itemId, "");
+                fetchJson("/api/v1/page-note/items/" + encodeURIComponent(itemId), {
+                    method: "PATCH",
+                    headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
+                    body: JSON.stringify({
+                        word: word,
+                        context: context,
+                        definition_text: definitionText,
+                    }),
                 })
                     .then((data) => {
-                        if (data && data.note_deleted && card) {
-                            card.remove();
-                        } else if (li) {
-                            li.remove();
+                        const updated = (data && data.item) || null;
+                        const finalWord = updated ? updated.word : word;
+                        const finalCtx = updated ? updated.context : context;
+                        const finalDef = updated ? updated.definition_text : definitionText;
+                        applyItemUpdateToDom(li, finalWord, finalCtx, finalDef);
+                        if (updated && Array.isArray(updated.existing_entry_ids)) {
+                            syncExistingAndAppendControls(li, updated.existing_entry_ids, finalCtx);
                         }
-                        if (focusedItem === li || (card && card.contains(focusedItem))) {
-                            const remaining = getVisibleItems();
-                            setFocusedItem(remaining[Math.min(idx, remaining.length - 1)] || null);
-                        }
-                        syncInboxCounters();
-                        showToast(uiText("inbox_deleted_toast", null, "Removed"));
+                        editForm.hidden = true;
+                        if (submitBtn) submitBtn.disabled = false;
+                        showToast(uiText("inbox_updated_toast", null, "Item updated"));
                     })
-                    .catch((err) => console.error(err));
+                    .catch((err) => {
+                        console.error(err);
+                        showItemError(itemId, uiText("inbox_err_update", null, "Failed to update item."));
+                        if (submitBtn) submitBtn.disabled = false;
+                    });
             });
-        });
-    });
+        }
 
-    document.querySelectorAll(".inbox-delete-note").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            confirmDialog(
-                uiText("inbox_confirm_delete_note", null, "Delete this page note and all of its captured items?"),
-                { danger: true }
-            ).then((ok) => {
-                if (!ok) return;
-                const card = btn.closest(".inbox-note-card");
-                fetch("/api/v1/page-note/" + encodeURIComponent(btn.dataset.noteId), {
-                    method: "DELETE",
-                    headers: Object.assign({ Accept: "application/json" }, csrfHeaders()),
-                })
-                    .then(handleProtectedResponse)
-                    .then((resp) => {
-                        if (resp.ok && card) {
-                            if (focusedItem && card.contains(focusedItem)) {
-                                setFocusedItem(null, { scroll: false });
+        const deleteOneBtn = li.querySelector(".inbox-delete-one");
+        if (deleteOneBtn) {
+            deleteOneBtn.addEventListener("click", () => {
+                confirmDialog(
+                    uiText("inbox_confirm_delete_item", null, "Remove this captured item?"),
+                    { danger: true }
+                ).then((ok) => {
+                    if (!ok) return;
+                    const card = li.closest(".inbox-note-card");
+                    const itemsBefore = getVisibleItems();
+                    const idx = itemsBefore.indexOf(li);
+                    fetchJson("/api/v1/page-note/items/" + encodeURIComponent(deleteOneBtn.dataset.itemId), {
+                        method: "DELETE",
+                        headers: csrfHeaders(),
+                    })
+                        .then((data) => {
+                            if (data && data.note_deleted && card) {
+                                card.remove();
+                            } else {
+                                li.remove();
                             }
-                            card.remove();
+                            if (focusedItem === li || (card && card.contains(focusedItem))) {
+                                const remaining = getVisibleItems();
+                                setFocusedItem(remaining[Math.min(idx, remaining.length - 1)] || null);
+                            }
                             syncInboxCounters();
                             showToast(uiText("inbox_deleted_toast", null, "Removed"));
-                        }
-                    })
-                    .catch((err) => console.error(err));
+                        })
+                        .catch((err) => console.error(err));
+                });
             });
-        });
-    });
+        }
+    }
+
+    function bindInboxCard(card) {
+        if (!card || card.dataset.boundCard === "1") return;
+        card.dataset.boundCard = "1";
+
+        const collapseBtn = card.querySelector(".inbox-collapse-btn");
+        if (collapseBtn) {
+            collapseBtn.addEventListener("click", () => {
+                const bodyId = collapseBtn.getAttribute("aria-controls");
+                const body = bodyId ? document.getElementById(bodyId) : null;
+                if (!body) return;
+                const expanded = collapseBtn.getAttribute("aria-expanded") === "true";
+                collapseBtn.setAttribute("aria-expanded", String(!expanded));
+                body.hidden = expanded;
+                if (expanded && focusedItem && body.contains(focusedItem)) {
+                    setFocusedItem(null, { scroll: false });
+                }
+                collapseBtn.textContent = expanded
+                    ? uiText("inbox_expand", null, "Expand")
+                    : uiText("inbox_collapse", null, "Collapse");
+            });
+        }
+
+        const promoteAllBtn = card.querySelector(".inbox-promote-all");
+        if (promoteAllBtn) {
+            promoteAllBtn.addEventListener("click", () => {
+                const ids = (promoteAllBtn.dataset.itemIds || "").split(",").map(Number).filter(Boolean);
+                if (ids.length) promoteIds(ids, promoteAllBtn);
+            });
+        }
+
+        const deleteNoteBtn = card.querySelector(".inbox-delete-note");
+        if (deleteNoteBtn) {
+            deleteNoteBtn.addEventListener("click", () => {
+                confirmDialog(
+                    uiText("inbox_confirm_delete_note", null, "Delete this page note and all of its captured items?"),
+                    { danger: true }
+                ).then((ok) => {
+                    if (!ok) return;
+                    fetch("/api/v1/page-note/" + encodeURIComponent(deleteNoteBtn.dataset.noteId), {
+                        method: "DELETE",
+                        headers: Object.assign({ Accept: "application/json" }, csrfHeaders()),
+                    })
+                        .then(handleProtectedResponse)
+                        .then((resp) => {
+                            if (resp.ok) {
+                                if (focusedItem && card.contains(focusedItem)) {
+                                    setFocusedItem(null, { scroll: false });
+                                }
+                                card.remove();
+                                syncInboxCounters();
+                                showToast(uiText("inbox_deleted_toast", null, "Removed"));
+                            }
+                        })
+                        .catch((err) => console.error(err));
+                });
+            });
+        }
+
+        const saveNotesBtn = card.querySelector(".inbox-save-notes");
+        if (saveNotesBtn) {
+            saveNotesBtn.addEventListener("click", () => {
+                const textarea = card.querySelector(".inbox-scratchpad-input");
+                const statusEl = card.querySelector(".inbox-scratchpad-status");
+                if (!textarea) return;
+                saveNotesBtn.disabled = true;
+                if (statusEl) statusEl.textContent = uiText("inbox_saving", null, "Saving\u2026");
+                fetchJson("/api/v1/page-note", {
+                    method: "PUT",
+                    headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
+                    body: JSON.stringify({
+                        url: card.dataset.noteUrl,
+                        title: card.dataset.noteTitle || "",
+                        notes_md: textarea.value,
+                    }),
+                })
+                    .then((data) => {
+                        if (data && data.id === null) {
+                            card.remove();
+                            syncInboxCounters();
+                            return;
+                        }
+                        if (statusEl) statusEl.textContent = uiText("inbox_saved", null, "Saved");
+                        saveNotesBtn.disabled = false;
+                    })
+                    .catch((err) => {
+                        console.error(err);
+                        if (statusEl) statusEl.textContent = uiText("inbox_save_failed", null, "Save failed");
+                        saveNotesBtn.disabled = false;
+                    });
+            });
+        }
+
+        card.querySelectorAll(".inbox-item").forEach(bindInboxItem);
+    }
+
+    document.querySelectorAll(".inbox-note-card").forEach(bindInboxCard);
 
     if (clearPromotedBtn) {
         clearPromotedBtn.addEventListener("click", () => {
@@ -741,40 +862,755 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
-    document.querySelectorAll(".inbox-save-notes").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const card = btn.closest(".inbox-note-card");
-            if (!card) return;
-            const textarea = card.querySelector(".inbox-scratchpad-input");
-            const statusEl = card.querySelector(".inbox-scratchpad-status");
-            if (!textarea) return;
-            btn.disabled = true;
-            if (statusEl) statusEl.textContent = uiText("inbox_saving", null, "Saving\u2026");
-            fetchJson("/api/v1/page-note", {
-                method: "PUT",
+    // Note: .inbox-save-notes is bound inside bindInboxCard()
+
+    // -----------------------------------------------------------------------
+    // Quick Link Capture (mobile-friendly URL dump + tappable transcript)
+    // -----------------------------------------------------------------------
+    const inboxMain = document.getElementById("inbox-main");
+    const aiEnabled = inboxMain && inboxMain.dataset.aiEnabled === "1";
+    const qcForm = document.getElementById("qc-form");
+    const qcUrlInput = document.getElementById("qc-url");
+    const qcClearBtn = document.getElementById("qc-clear-btn");
+    const qcMeta = document.getElementById("qc-meta");
+    const qcVideoTitle = document.getElementById("qc-video-title");
+    const qcGroupBadge = document.getElementById("qc-group-badge");
+    const qcTsInput = document.getElementById("qc-ts");
+    const qcTsMinus = document.getElementById("qc-ts-minus");
+    const qcTsPlus = document.getElementById("qc-ts-plus");
+    const qcStatus = document.getElementById("qc-status");
+    const qcSnippetBox = document.getElementById("qc-snippet-box");
+    const qcWordsEl = document.getElementById("qc-words");
+    const qcWordInput = document.getElementById("qc-word");
+    const qcContextInput = document.getElementById("qc-context");
+    const qcSaveBtn = document.getElementById("qc-save-btn");
+    const qcError = document.getElementById("qc-error");
+
+    const qcState = {
+        lastResolvedRawUrl: "",
+        canonicalUrl: "",
+        title: "",
+        videoId: "",
+        timestampSeconds: null,
+        existingItemCount: 0,
+        unavailableVideoId: "",
+        snippetTokens: [],
+        selectedIndices: [],
+        abortController: null,
+        debounceTimer: null,
+    };
+
+    function formatTs(sec) {
+        const n = Math.max(0, Math.floor(Number(sec) || 0));
+        const h = Math.floor(n / 3600);
+        const m = Math.floor((n % 3600) / 60);
+        const s = n % 60;
+        const pad = (v) => String(v).padStart(2, "0");
+        return h > 0 ? h + ":" + pad(m) + ":" + pad(s) : m + ":" + pad(s);
+    }
+
+    function parseTsInput(raw) {
+        const token = (raw || "").trim();
+        if (!token) return null;
+        if (token.indexOf(":") !== -1) {
+            const parts = token.split(":");
+            if ((parts.length !== 2 && parts.length !== 3) || !parts.every((p) => /^\d+$/.test(p))) {
+                return NaN;
+            }
+            const nums = parts.map(Number);
+            if (nums.length === 2) {
+                if (nums[1] >= 60) return NaN;
+                return nums[0] * 60 + nums[1];
+            }
+            if (nums[1] >= 60 || nums[2] >= 60) return NaN;
+            return nums[0] * 3600 + nums[1] * 60 + nums[2];
+        }
+        if (/^\d+$/.test(token)) return Number(token);
+        const m = token.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/i);
+        if (!m || (!m[1] && !m[2] && !m[3])) return NaN;
+        return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+    }
+
+    function extractUrlFromText(raw) {
+        const trimmed = (raw || "").trim();
+        const match = trimmed.match(/https?:\/\/\S+/i);
+        return match ? match[0].replace(/[),.;]+$/, "") : trimmed;
+    }
+
+    function stripEdgePunct(token) {
+        return (token || "").replace(/^[^A-Za-z0-9']+/, "").replace(/[^A-Za-z0-9']+$/, "");
+    }
+
+    function setQcError(msg) {
+        if (!qcError) return;
+        qcError.textContent = msg || "";
+        qcError.hidden = !msg;
+    }
+
+    function setQcStatus(msg) {
+        if (!qcStatus) return;
+        qcStatus.textContent = msg || "";
+        qcStatus.hidden = !msg;
+    }
+
+    function updateGroupBadge() {
+        if (!qcGroupBadge) return;
+        if (qcState.existingItemCount > 0) {
+            qcGroupBadge.textContent = uiText(
+                "inbox_qc_grouped",
+                { n: qcState.existingItemCount },
+                "Grouped with " + qcState.existingItemCount + " saved"
+            );
+            qcGroupBadge.hidden = false;
+        } else {
+            qcGroupBadge.hidden = true;
+        }
+    }
+
+    function sliceCenteredContext(tokens, startIdx, endIdx) {
+        if (!tokens.length) return "";
+        const half = 11;
+        let lo = Math.max(0, startIdx - half);
+        let hi = Math.min(tokens.length, endIdx + 1 + half);
+        const prefix = lo > 0 ? "…" : "";
+        const suffix = hi < tokens.length ? "…" : "";
+        return prefix + tokens.slice(lo, hi).join(" ") + suffix;
+    }
+
+    function renderSnippetTokens(snippetText) {
+        if (!qcSnippetBox || !qcWordsEl) return;
+        qcWordsEl.textContent = "";
+        qcState.selectedIndices = [];
+        const tokens = (snippetText || "").trim().split(/\s+/).filter(Boolean);
+        qcState.snippetTokens = tokens;
+        if (!tokens.length) {
+            qcSnippetBox.hidden = true;
+            return;
+        }
+        tokens.forEach((tok, idx) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "inbox-qc-word";
+            btn.dataset.idx = String(idx);
+            btn.textContent = tok;
+            btn.addEventListener("click", () => {
+                const sel = qcState.selectedIndices;
+                if (sel.length && idx === sel[sel.length - 1] + 1) {
+                    sel.push(idx);
+                } else if (sel.length && idx === sel[0] - 1) {
+                    sel.unshift(idx);
+                } else if (sel.length === 1 && sel[0] === idx) {
+                    sel.length = 0;
+                } else {
+                    qcState.selectedIndices = [idx];
+                }
+                qcWordsEl.querySelectorAll(".inbox-qc-word").forEach((el) => {
+                    const elIdx = Number(el.dataset.idx);
+                    el.classList.toggle("is-selected", qcState.selectedIndices.indexOf(elIdx) !== -1);
+                });
+                if (qcState.selectedIndices.length) {
+                    const phrase = qcState.selectedIndices
+                        .map((i) => stripEdgePunct(tokens[i]))
+                        .filter(Boolean)
+                        .join(" ");
+                    if (qcWordInput && phrase) {
+                        qcWordInput.value = phrase;
+                    }
+                    if (qcContextInput) {
+                        const first = qcState.selectedIndices[0];
+                        const last = qcState.selectedIndices[qcState.selectedIndices.length - 1];
+                        qcContextInput.value = sliceCenteredContext(tokens, first, last);
+                    }
+                }
+            });
+            qcWordsEl.appendChild(btn);
+        });
+        qcSnippetBox.hidden = false;
+    }
+
+    function resetQuickCapture() {
+        if (qcState.abortController) {
+            qcState.abortController.abort();
+            qcState.abortController = null;
+        }
+        if (qcState.debounceTimer) {
+            clearTimeout(qcState.debounceTimer);
+            qcState.debounceTimer = null;
+        }
+        qcState.lastResolvedRawUrl = "";
+        qcState.canonicalUrl = "";
+        qcState.title = "";
+        qcState.videoId = "";
+        qcState.timestampSeconds = null;
+        qcState.existingItemCount = 0;
+        qcState.unavailableVideoId = "";
+        qcState.snippetTokens = [];
+        qcState.selectedIndices = [];
+        if (qcUrlInput) qcUrlInput.value = "";
+        if (qcTsInput) qcTsInput.value = "";
+        if (qcWordInput) qcWordInput.value = "";
+        if (qcContextInput) qcContextInput.value = "";
+        if (qcClearBtn) qcClearBtn.hidden = true;
+        if (qcMeta) qcMeta.hidden = true;
+        if (qcSnippetBox) qcSnippetBox.hidden = true;
+        if (qcWordsEl) qcWordsEl.textContent = "";
+        setQcStatus("");
+        setQcError("");
+    }
+
+    function resolveQuickCaptureUrl(overrideTs) {
+        if (!qcUrlInput) return;
+        const extracted = extractUrlFromText(qcUrlInput.value);
+        if (extracted !== qcUrlInput.value.trim()) {
+            qcUrlInput.value = extracted;
+        }
+        if (qcClearBtn) qcClearBtn.hidden = !extracted;
+        if (!/^https?:\/\/\S+/i.test(extracted)) {
+            if (qcMeta) qcMeta.hidden = true;
+            if (qcSnippetBox) qcSnippetBox.hidden = true;
+            setQcStatus("");
+            return;
+        }
+
+        // Skip re-fetching if user only nudged timestamp on a video already known to have no captions
+        if (
+            overrideTs !== undefined &&
+            qcState.videoId &&
+            qcState.unavailableVideoId === qcState.videoId
+        ) {
+            qcState.timestampSeconds = overrideTs;
+            return;
+        }
+
+        if (qcState.abortController) {
+            qcState.abortController.abort();
+        }
+        const controller = new AbortController();
+        qcState.abortController = controller;
+
+        setQcError("");
+        setQcStatus(uiText("inbox_qc_resolving", null, "Fetching video details…"));
+        qcState.lastResolvedRawUrl = extracted;
+
+        const body = { url: extracted };
+        if (overrideTs !== undefined && overrideTs !== null) {
+            body.timestamp_seconds = overrideTs;
+        }
+
+        fetchJson("/api/v1/page-note/resolve-url", {
+            method: "POST",
+            headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
+            body: JSON.stringify(body),
+            signal: controller.signal,
+        })
+            .then((data) => {
+                if (controller.signal.aborted) return;
+                qcState.canonicalUrl = data.canonical_url || extracted;
+                qcState.title = data.title || "";
+                qcState.videoId = data.video_id || "";
+                qcState.timestampSeconds =
+                    data.timestamp_seconds !== null && data.timestamp_seconds !== undefined
+                        ? Number(data.timestamp_seconds)
+                        : null;
+                qcState.existingItemCount = Number(data.existing_item_count || 0);
+
+                if (qcVideoTitle) {
+                    qcVideoTitle.textContent = qcState.title || qcState.canonicalUrl;
+                }
+                updateGroupBadge();
+                if (qcTsInput && overrideTs === undefined) {
+                    qcTsInput.value =
+                        qcState.timestampSeconds !== null ? formatTs(qcState.timestampSeconds) : "";
+                }
+                if (qcMeta) qcMeta.hidden = false;
+
+                if (data.transcript_status === "ok" && data.snippet_text) {
+                    qcState.unavailableVideoId = "";
+                    setQcStatus("");
+                    renderSnippetTokens(data.snippet_text);
+                    if (qcContextInput && !qcContextInput.value.trim()) {
+                        qcContextInput.value = data.snippet_text;
+                    }
+                } else {
+                    renderSnippetTokens("");
+                    if (data.transcript_status === "no_timestamp") {
+                        setQcStatus(
+                            uiText(
+                                "inbox_qc_no_ts_hint",
+                                null,
+                                "Tip: enter a timestamp (e.g. 2:15) to pull spoken context."
+                            )
+                        );
+                    } else if (data.transcript_status === "unavailable") {
+                        if (qcState.videoId) qcState.unavailableVideoId = qcState.videoId;
+                        setQcStatus(
+                            uiText(
+                                "inbox_qc_transcript_unavailable",
+                                null,
+                                "No captions available for this video — enter context manually if needed."
+                            )
+                        );
+                    } else {
+                        setQcStatus("");
+                    }
+                }
+            })
+            .catch((err) => {
+                if (err && err.name === "AbortError") return;
+                setQcStatus("");
+            });
+    }
+
+    function createAudioIconSvg() {
+        const NS = "http://www.w3.org/2000/svg";
+        const makeSvg = (cls, href) => {
+            const svg = document.createElementNS(NS, "svg");
+            svg.setAttribute("class", cls);
+            svg.setAttribute("aria-hidden", "true");
+            const use = document.createElementNS(NS, "use");
+            use.setAttribute("href", href);
+            svg.appendChild(use);
+            return svg;
+        };
+        return [makeSvg("icon-play", "#icon-audio-play"), makeSvg("icon-pause", "#icon-audio-pause")];
+    }
+
+    function buildInboxItemElement(item, noteUrl) {
+        const li = document.createElement("li");
+        const existingIds = Array.isArray(item.existing_entry_ids) ? item.existing_entry_ids : [];
+        li.className = "inbox-item";
+        li.dataset.itemId = String(item.id);
+        li.dataset.word = item.word || "";
+        li.dataset.context = item.context || "";
+        li.dataset.definition = item.definition_text || "";
+        li.dataset.existingEntryId = existingIds.length ? String(existingIds[0]) : "";
+
+        const top = document.createElement("div");
+        top.className = "inbox-item-top";
+
+        const head = document.createElement("div");
+        head.className = "inbox-item-head";
+
+        const wordStrong = document.createElement("strong");
+        wordStrong.className = "inbox-item-word";
+        wordStrong.textContent = item.word || "";
+        head.appendChild(wordStrong);
+
+        if (item.ipa) {
+            const ipaSpan = document.createElement("span");
+            ipaSpan.className = "ipa inbox-item-ipa";
+            ipaSpan.textContent = "/" + item.ipa + "/";
+            head.appendChild(ipaSpan);
+        }
+
+        const audioBtn = document.createElement("button");
+        audioBtn.type = "button";
+        audioBtn.className = "audio-btn audio-btn--sm inbox-audio-btn";
+        audioBtn.dataset.word = item.word || "";
+        audioBtn.setAttribute("aria-label", item.word || "");
+        createAudioIconSvg().forEach((svg) => audioBtn.appendChild(svg));
+        head.appendChild(audioBtn);
+
+        if (item.timestamp_seconds !== null && item.timestamp_seconds !== undefined) {
+            const tsA = document.createElement("a");
+            tsA.className = "inbox-ts-badge";
+            tsA.href = noteUrl + (noteUrl.indexOf("?") !== -1 ? "&t=" : "?t=") + item.timestamp_seconds;
+            tsA.target = "_blank";
+            tsA.rel = "noopener noreferrer";
+            tsA.textContent = formatTs(item.timestamp_seconds);
+            head.appendChild(tsA);
+        }
+
+        existingIds.forEach((eid, idx) => {
+            const badge = document.createElement("a");
+            badge.className = "inbox-existing-badge";
+            badge.href = "/entry/" + encodeURIComponent(eid);
+            badge.textContent =
+                uiText("inbox_in_dict_badge", null, "In dictionary") +
+                (existingIds.length > 1 ? " #" + (idx + 1) : "");
+            head.appendChild(badge);
+        });
+
+        const actions = document.createElement("div");
+        actions.className = "inbox-item-actions";
+
+        if (existingIds.length && (item.context || "").trim()) {
+            const appBtn = document.createElement("button");
+            appBtn.type = "button";
+            appBtn.className = "button button-primary button-sm inbox-append-usage";
+            appBtn.dataset.itemId = String(item.id);
+            appBtn.dataset.entryId = String(existingIds[0]);
+            appBtn.textContent = uiText("inbox_append_usage", null, "+ Add usage");
+            actions.appendChild(appBtn);
+        }
+
+        if (aiEnabled) {
+            const aiBtn = document.createElement("button");
+            aiBtn.type = "button";
+            aiBtn.className = "button button-ghost button-sm inbox-ai-draft";
+            aiBtn.textContent = uiText("inbox_ai_draft", null, "AI Draft");
+            actions.appendChild(aiBtn);
+        }
+
+        const makeActionBtn = (cls, text, itemIdVal) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = cls;
+            b.textContent = text;
+            if (itemIdVal !== undefined) b.dataset.itemId = String(itemIdVal);
+            return b;
+        };
+
+        actions.appendChild(makeActionBtn("button button-ghost button-sm inbox-lookup-toggle", uiText("inbox_lookup", null, "Lookup")));
+        actions.appendChild(makeActionBtn("button button-ghost button-sm inbox-edit-toggle", uiText("inbox_edit", null, "Edit")));
+        actions.appendChild(makeActionBtn("button button-ghost button-sm inbox-promote-one", uiText("inbox_add_one", null, "Add"), item.id));
+        actions.appendChild(makeActionBtn("button button-danger button-sm inbox-delete-one", uiText("inbox_delete", null, "Delete"), item.id));
+
+        top.appendChild(head);
+        top.appendChild(actions);
+        li.appendChild(top);
+
+        const mainDiv = document.createElement("div");
+        mainDiv.className = "inbox-item-main";
+
+        const ctxP = document.createElement("p");
+        ctxP.className = "inbox-item-context";
+        ctxP.textContent = item.context || "";
+        ctxP.hidden = !(item.context || "").trim();
+        mainDiv.appendChild(ctxP);
+
+        const defP = document.createElement("p");
+        defP.className = "inbox-item-def";
+        defP.textContent = item.definition_text || "";
+        defP.hidden = !(item.definition_text || "").trim();
+        mainDiv.appendChild(defP);
+
+        const dictLinks = document.createElement("div");
+        dictLinks.className = "inbox-dict-links";
+        const encWord = encodeURIComponent(item.word || "");
+        [
+            ["Google", "https://www.google.com/search?q=" + encodeURIComponent("define " + (item.word || ""))],
+            ["Oxford", "https://www.oxfordlearnersdictionaries.com/search/english/?q=" + encWord],
+            ["Longman", "https://www.ldoceonline.com/search/english/direct/?q=" + encWord],
+            ["MW", "https://www.merriam-webster.com/dictionary/" + encWord],
+        ].forEach(([label, href]) => {
+            const a = document.createElement("a");
+            a.className = "inbox-dict-link";
+            a.href = href;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = label;
+            dictLinks.appendChild(a);
+        });
+        mainDiv.appendChild(dictLinks);
+
+        const lookupPanel = document.createElement("div");
+        lookupPanel.className = "inbox-lookup-panel";
+        lookupPanel.hidden = true;
+        mainDiv.appendChild(lookupPanel);
+
+        const errP = document.createElement("p");
+        errP.className = "inbox-item-error form-error";
+        errP.setAttribute("role", "alert");
+        errP.hidden = true;
+        mainDiv.appendChild(errP);
+
+        const editForm = document.createElement("form");
+        editForm.className = "inbox-edit-form";
+        editForm.hidden = true;
+
+        const addField = (labelText, tag, name, val, extra) => {
+            const lbl = document.createElement("label");
+            lbl.className = "inbox-edit-label";
+            const sp = document.createElement("span");
+            sp.textContent = labelText;
+            lbl.appendChild(sp);
+            const el = document.createElement(tag);
+            el.name = name;
+            el.value = val || "";
+            if (extra) Object.assign(el, extra);
+            lbl.appendChild(el);
+            editForm.appendChild(lbl);
+        };
+        addField(uiText("inbox_word_label", null, "Word"), "input", "word", item.word, { type: "text", required: true });
+        addField(uiText("inbox_context_label", null, "Context"), "textarea", "context", item.context, { rows: 2 });
+        addField(uiText("inbox_def_label", null, "Definition"), "textarea", "definition_text", item.definition_text, {
+            rows: 2,
+            placeholder: uiText("inbox_def_placeholder", null, "Optional definition"),
+        });
+
+        const editActs = document.createElement("div");
+        editActs.className = "inbox-edit-actions";
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "submit";
+        saveBtn.className = "button button-primary button-sm";
+        saveBtn.textContent = uiText("inbox_save", null, "Save");
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "button button-ghost button-sm inbox-edit-cancel";
+        cancelBtn.textContent = uiText("inbox_cancel", null, "Cancel");
+        editActs.appendChild(saveBtn);
+        editActs.appendChild(cancelBtn);
+        editForm.appendChild(editActs);
+        mainDiv.appendChild(editForm);
+
+        li.appendChild(mainDiv);
+        bindInboxItem(li);
+        return li;
+    }
+
+    function buildInboxCardElement(note) {
+        const card = document.createElement("section");
+        card.className = "inbox-note-card";
+        card.dataset.noteId = String(note.id);
+        card.dataset.noteUrl = note.url;
+        card.dataset.noteTitle = note.title || "";
+
+        const header = document.createElement("div");
+        header.className = "inbox-note-header";
+
+        const meta = document.createElement("div");
+        meta.className = "inbox-note-meta";
+        const h2 = document.createElement("h2");
+        h2.className = "inbox-note-title";
+        const a = document.createElement("a");
+        a.href = note.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = note.title || note.url;
+        h2.appendChild(a);
+        const urlP = document.createElement("p");
+        urlP.className = "inbox-note-url";
+        urlP.textContent = note.url;
+        meta.appendChild(h2);
+        meta.appendChild(urlP);
+
+        const acts = document.createElement("div");
+        acts.className = "inbox-note-actions";
+        const bodyId = "inbox-note-body-" + note.id;
+
+        const colBtn = document.createElement("button");
+        colBtn.type = "button";
+        colBtn.className = "button button-ghost button-sm inbox-collapse-btn";
+        colBtn.setAttribute("aria-expanded", "true");
+        colBtn.setAttribute("aria-controls", bodyId);
+        colBtn.textContent = uiText("inbox_collapse", null, "Collapse");
+
+        const addAllBtn = document.createElement("button");
+        addAllBtn.type = "button";
+        addAllBtn.className = "button button-primary button-sm inbox-promote-all";
+        addAllBtn.dataset.itemIds = "";
+        addAllBtn.hidden = true;
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "button button-danger button-sm inbox-delete-note";
+        delBtn.dataset.noteId = String(note.id);
+        delBtn.textContent = uiText("inbox_delete_page", null, "Delete page");
+
+        acts.appendChild(colBtn);
+        acts.appendChild(addAllBtn);
+        acts.appendChild(delBtn);
+
+        header.appendChild(meta);
+        header.appendChild(acts);
+        card.appendChild(header);
+
+        const body = document.createElement("div");
+        body.className = "inbox-note-body";
+        body.id = bodyId;
+
+        const ul = document.createElement("ul");
+        ul.className = "inbox-item-list";
+        body.appendChild(ul);
+
+        const details = document.createElement("details");
+        details.className = "inbox-scratchpad";
+        const summary = document.createElement("summary");
+        summary.textContent = uiText("inbox_scratchpad_title", null, "Page scratchpad");
+        details.appendChild(summary);
+        const editor = document.createElement("div");
+        editor.className = "inbox-scratchpad-editor";
+        const ta = document.createElement("textarea");
+        ta.className = "inbox-scratchpad-input";
+        ta.rows = 4;
+        ta.placeholder = uiText("inbox_scratchpad_placeholder", null, "Freeform Markdown notes for this page…");
+        const spActs = document.createElement("div");
+        spActs.className = "inbox-scratchpad-actions";
+        const spSave = document.createElement("button");
+        spSave.type = "button";
+        spSave.className = "button button-ghost button-sm inbox-save-notes";
+        spSave.textContent = uiText("inbox_save_notes", null, "Save notes");
+        const spStatus = document.createElement("span");
+        spStatus.className = "inbox-scratchpad-status";
+        spStatus.setAttribute("aria-live", "polite");
+        spActs.appendChild(spSave);
+        spActs.appendChild(spStatus);
+        editor.appendChild(ta);
+        editor.appendChild(spActs);
+        details.appendChild(editor);
+        body.appendChild(details);
+
+        card.appendChild(body);
+        bindInboxCard(card);
+        return card;
+    }
+
+    function insertCapturedItemIntoDom(note, item) {
+        if (!inboxMain || !note || !item) return;
+        let card = Array.from(document.querySelectorAll(".inbox-note-card")).find(
+            (el) => el.dataset.noteUrl === note.url
+        );
+        if (!card) {
+            card = buildInboxCardElement(note);
+            if (emptyCard && emptyCard.parentNode === inboxMain) {
+                emptyCard.insertAdjacentElement("afterend", card);
+            } else {
+                inboxMain.appendChild(card);
+            }
+        } else if (note.title && !card.dataset.noteTitle) {
+            card.dataset.noteTitle = note.title;
+            const titleLink = card.querySelector(".inbox-note-title a");
+            if (titleLink) titleLink.textContent = note.title;
+        }
+        const body = card.querySelector(".inbox-note-body");
+        let ul = body && body.querySelector(".inbox-item-list");
+        if (!ul && body) {
+            ul = document.createElement("ul");
+            ul.className = "inbox-item-list";
+            body.insertBefore(ul, body.firstChild);
+        }
+        if (ul) {
+            const li = buildInboxItemElement(item, note.url);
+            ul.appendChild(li);
+        }
+        syncInboxCounters();
+    }
+
+    if (qcUrlInput) {
+        qcUrlInput.addEventListener("input", () => {
+            if (qcClearBtn) qcClearBtn.hidden = !qcUrlInput.value.trim();
+            if (qcState.debounceTimer) clearTimeout(qcState.debounceTimer);
+            qcState.debounceTimer = setTimeout(() => resolveQuickCaptureUrl(undefined), 400);
+        });
+        qcUrlInput.addEventListener("paste", () => {
+            setTimeout(() => resolveQuickCaptureUrl(undefined), 0);
+        });
+        qcUrlInput.addEventListener("blur", () => {
+            const current = extractUrlFromText(qcUrlInput.value);
+            if (current && current !== qcState.lastResolvedRawUrl) {
+                resolveQuickCaptureUrl(undefined);
+            }
+        });
+    }
+
+    if (qcClearBtn) {
+        qcClearBtn.addEventListener("click", resetQuickCapture);
+    }
+
+    function applyNudge(delta) {
+        const parsed = parseTsInput(qcTsInput ? qcTsInput.value : "");
+        const base = Number.isNaN(parsed) || parsed === null ? (qcState.timestampSeconds || 0) : parsed;
+        const next = Math.max(0, base + delta);
+        if (qcTsInput) qcTsInput.value = formatTs(next);
+        qcState.timestampSeconds = next;
+        resolveQuickCaptureUrl(next);
+    }
+
+    if (qcTsMinus) qcTsMinus.addEventListener("click", () => applyNudge(-10));
+    if (qcTsPlus) qcTsPlus.addEventListener("click", () => applyNudge(10));
+
+    if (qcTsInput) {
+        qcTsInput.addEventListener("change", () => {
+            const raw = qcTsInput.value.trim();
+            if (!raw) {
+                qcState.timestampSeconds = null;
+                setQcError("");
+                return;
+            }
+            const parsed = parseTsInput(raw);
+            if (Number.isNaN(parsed)) {
+                setQcError(uiText("inbox_qc_err_ts", null, "Enter time as mm:ss (e.g. 2:15) or seconds."));
+                return;
+            }
+            setQcError("");
+            qcState.timestampSeconds = parsed;
+            qcTsInput.value = formatTs(parsed);
+            resolveQuickCaptureUrl(parsed);
+        });
+    }
+
+    if (qcForm) {
+        qcForm.addEventListener("submit", (event) => {
+            event.preventDefault();
+            setQcError("");
+            const rawUrl = extractUrlFromText(qcUrlInput ? qcUrlInput.value : "");
+            if (!/^https?:\/\/\S+/i.test(rawUrl)) {
+                setQcError(uiText("inbox_qc_err_url", null, "Enter a valid http(s) link first."));
+                if (qcUrlInput) qcUrlInput.focus();
+                return;
+            }
+            const word = (qcWordInput ? qcWordInput.value : "").trim();
+            if (!word) {
+                setQcError(uiText("inbox_err_word_empty", null, "Word cannot be empty."));
+                if (qcWordInput) qcWordInput.focus();
+                return;
+            }
+            let tsSec = qcState.timestampSeconds;
+            if (qcTsInput && qcTsInput.value.trim()) {
+                const parsed = parseTsInput(qcTsInput.value);
+                if (Number.isNaN(parsed)) {
+                    setQcError(uiText("inbox_qc_err_ts", null, "Enter time as mm:ss (e.g. 2:15) or seconds."));
+                    qcTsInput.focus();
+                    return;
+                }
+                tsSec = parsed;
+            }
+
+            if (qcSaveBtn) qcSaveBtn.disabled = true;
+            fetchJson("/api/v1/page-note/items", {
+                method: "POST",
                 headers: Object.assign({ "Content-Type": "application/json" }, csrfHeaders()),
                 body: JSON.stringify({
-                    url: card.dataset.noteUrl,
-                    title: card.dataset.noteTitle || "",
-                    notes_md: textarea.value,
+                    url: rawUrl,
+                    title: qcState.title || "",
+                    word: word,
+                    context: (qcContextInput ? qcContextInput.value : "").trim(),
+                    timestamp_seconds: tsSec !== null && tsSec !== undefined ? tsSec : null,
                 }),
             })
                 .then((data) => {
-                    if (data && data.id === null) {
-                        card.remove();
-                        syncInboxCounters();
-                        return;
+                    if (data && data.note && data.item) {
+                        insertCapturedItemIntoDom(data.note, data.item);
+                        qcState.canonicalUrl = data.note.url || qcState.canonicalUrl;
+                        if (data.note.title && !qcState.title) {
+                            qcState.title = data.note.title;
+                            if (qcVideoTitle) qcVideoTitle.textContent = qcState.title;
+                        }
+                        qcState.existingItemCount += 1;
+                        updateGroupBadge();
+                        if (qcMeta) qcMeta.hidden = false;
                     }
-                    if (statusEl) statusEl.textContent = uiText("inbox_saved", null, "Saved");
-                    btn.disabled = false;
+                    if (qcWordInput) {
+                        qcWordInput.value = "";
+                        qcWordInput.focus();
+                    }
+                    qcState.selectedIndices = [];
+                    if (qcWordsEl) {
+                        qcWordsEl.querySelectorAll(".inbox-qc-word.is-selected").forEach((el) => {
+                            el.classList.remove("is-selected");
+                        });
+                    }
+                    showToast(uiText("inbox_qc_saved_toast", null, "Saved to Inbox"));
                 })
                 .catch((err) => {
-                    console.error(err);
-                    if (statusEl) statusEl.textContent = uiText("inbox_save_failed", null, "Save failed");
-                    btn.disabled = false;
+                    setQcError((err && err.message) || uiText("inbox_qc_err_save", null, "Could not save capture."));
+                })
+                .finally(() => {
+                    if (qcSaveBtn) qcSaveBtn.disabled = false;
                 });
         });
-    });
+    }
 
     // Keyboard triage (j/k move, a add, l lookup, e edit, p play)
     document.addEventListener("keydown", (event) => {

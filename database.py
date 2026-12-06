@@ -127,6 +127,15 @@ class PageNoteRecord:
 
 
 @dataclass(frozen=True)
+class CachedTranscriptRecord:
+    video_id: str
+    language: str
+    is_generated: bool
+    segments_json: str
+    fetched_at: int
+
+
+@dataclass(frozen=True)
 class ReviewStateRecord:
     entry_id: int
     mode: str
@@ -450,6 +459,21 @@ class PageCaptureItem(Base):
     )
     created_at: Mapped[int] = mapped_column(Integer, nullable=False)
     page_note: Mapped[PageNote] = relationship(PageNote, back_populates="items")
+
+
+class YoutubeTranscriptCache(Base):
+    """Shared additive cache of fetched YouTube transcripts keyed by video_id.
+
+    Created safely via create_all() while keeping SCHEMA_VERSION = 1.
+    """
+
+    __tablename__ = "youtube_transcript_cache"
+
+    video_id: Mapped[str] = mapped_column(String, primary_key=True)
+    language: Mapped[str] = mapped_column(String, nullable=False, default="en")
+    is_generated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    segments_json: Mapped[str] = mapped_column(String, nullable=False)
+    fetched_at: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
 
 
 def _to_user_record(user: User) -> UserRecord:
@@ -2992,6 +3016,83 @@ def db_append_capture_usage(
             "item_id": item_id,
             "entry_id": entry.id,
         }
+
+
+DEFAULT_TRANSCRIPT_CACHE_TTL_SECONDS = 30 * 86400
+
+
+def db_get_cached_transcript(
+    video_id: str,
+    *,
+    max_age_seconds: int = DEFAULT_TRANSCRIPT_CACHE_TTL_SECONDS,
+    now: int | None = None,
+) -> CachedTranscriptRecord | None:
+    """Return a non-expired cached YouTube transcript for video_id, or None."""
+    clean_id = (video_id or "").strip()
+    if not clean_id:
+        return None
+    current_time = int(time.time()) if now is None else int(now)
+    cutoff = current_time - max(0, int(max_age_seconds))
+    with Session(engine) as session:
+        row = (
+            session.query(YoutubeTranscriptCache)
+            .filter(
+                YoutubeTranscriptCache.video_id == clean_id,
+                YoutubeTranscriptCache.fetched_at >= cutoff,
+            )
+            .first()
+        )
+        if row is None:
+            return None
+        return CachedTranscriptRecord(
+            video_id=row.video_id,
+            language=row.language,
+            is_generated=bool(row.is_generated),
+            segments_json=row.segments_json,
+            fetched_at=row.fetched_at,
+        )
+
+
+def db_put_cached_transcript(
+    *,
+    video_id: str,
+    language: str,
+    is_generated: bool,
+    segments_json: str,
+    now: int | None = None,
+    prune_older_than_seconds: int = DEFAULT_TRANSCRIPT_CACHE_TTL_SECONDS,
+) -> None:
+    """Upsert a cached YouTube transcript and opportunistically prune expired rows."""
+    clean_id = (video_id or "").strip()
+    if not clean_id or not segments_json:
+        return
+    current_time = int(time.time()) if now is None else int(now)
+    clean_lang = (language or "en").strip()[:24] or "en"
+    gen_flag = 1 if is_generated else 0
+    with Session(engine) as session:
+        stmt = sqlite_insert(YoutubeTranscriptCache).values(
+            video_id=clean_id,
+            language=clean_lang,
+            is_generated=gen_flag,
+            segments_json=segments_json,
+            fetched_at=current_time,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[YoutubeTranscriptCache.video_id],
+            set_={
+                "language": clean_lang,
+                "is_generated": gen_flag,
+                "segments_json": segments_json,
+                "fetched_at": current_time,
+            },
+        )
+        session.execute(stmt)
+        if prune_older_than_seconds > 0:
+            cutoff = current_time - int(prune_older_than_seconds)
+            session.query(YoutubeTranscriptCache).filter(
+                YoutubeTranscriptCache.fetched_at < cutoff
+            ).delete(synchronize_session=False)
+        session.commit()
 
 
 def main():

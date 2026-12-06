@@ -43,9 +43,16 @@ from database import (
     db_update_capture_item,
     db_upsert_page_note,
 )
+from transcript_service import (
+    extract_transcript_window,
+    fetch_youtube_title,
+    fetch_youtube_transcript,
+)
 from utils import (
     EXTENSION_VERSION,
     count_due_reviews,
+    extract_timestamp_from_url,
+    extract_youtube_video_id,
     get_all_words,
     get_dictionary_senses_plain,
     get_due_review_summary,
@@ -78,12 +85,17 @@ class UpsertPageNoteRequest(BaseModel):
 
 
 class AddCaptureItemRequest(BaseModel):
-    url: str
+    url: str = Field(..., min_length=1, max_length=2048)
     title: str = ""
     word: str
     context: str = ""
     definition_text: str = ""
-    timestamp_seconds: Optional[int] = Field(default=None, ge=0)
+    timestamp_seconds: Optional[int] = Field(default=None, ge=0, le=86400 * 7)
+
+
+class ResolveUrlRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    timestamp_seconds: Optional[int] = Field(default=None, ge=0, le=86400 * 7)
 
 
 class UpdateCaptureItemRequest(BaseModel):
@@ -275,8 +287,95 @@ def delete_page_note(
     return JSONResponse({"message": "deleted"}, headers={"Cache-Control": "no-store"})
 
 
+_resolve_url_rate_limiter = SlidingWindowLimiter(window_seconds=60, max_keys=1024)
+_RESOLVE_URL_PER_USER_LIMIT = 30
+
+
+def _enforce_resolve_url_rate_limit(user_id: int) -> None:
+    key = f"resolve_url:{user_id}"
+    if _resolve_url_rate_limiter.is_limited(key, _RESOLVE_URL_PER_USER_LIMIT):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many link lookups — please wait a moment and try again.",
+            headers={"Retry-After": "60"},
+        )
+    _resolve_url_rate_limiter.record(key)
+
+
+@api_router.post("/page-note/resolve-url", response_class=JSONResponse)
+async def resolve_capture_url(
+    payload: ResolveUrlRequest,
+    current_user: UserRecord = Depends(require_api_user),
+):
+    _enforce_resolve_url_rate_limit(current_user.id)
+    canonical_url = _canonical_url_or_400(payload.url)
+    video_id = extract_youtube_video_id(payload.url)
+    resolved_ts = (
+        payload.timestamp_seconds
+        if payload.timestamp_seconds is not None
+        else extract_timestamp_from_url(payload.url)
+    )
+
+    existing_note = await run_in_threadpool(
+        db_get_page_note_by_url, current_user.id, canonical_url
+    )
+    existing_title = existing_note.title.strip() if existing_note else ""
+
+    title = existing_title
+    transcript_status = "not_youtube"
+    snippet_text = ""
+    snippet_segments: list[dict[str, object]] = []
+
+    if video_id:
+        tasks: dict[str, asyncio.Future] = {}
+        if not title:
+            tasks["title"] = run_in_threadpool(fetch_youtube_title, video_id)
+        if resolved_ts is not None:
+            tasks["transcript"] = run_in_threadpool(fetch_youtube_transcript, video_id)
+        else:
+            transcript_status = "no_timestamp"
+
+        if tasks:
+            keys = list(tasks.keys())
+            results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+            res_map = dict(zip(keys, results))
+            if "title" in res_map and isinstance(res_map["title"], str):
+                title = res_map["title"]
+            if "transcript" in res_map:
+                t_res = res_map["transcript"]
+                if isinstance(t_res, tuple) and len(t_res) == 2:
+                    transcript_status, transcript_obj = t_res
+                    if (
+                        transcript_status == "ok"
+                        and transcript_obj is not None
+                        and resolved_ts is not None
+                    ):
+                        window = extract_transcript_window(
+                            transcript_obj.segments, resolved_ts
+                        )
+                        snippet_text = str(window["snippet_text"])
+                        snippet_segments = list(window["snippet_segments"])  # type: ignore[arg-type]
+                else:
+                    transcript_status = "unavailable"
+
+    return JSONResponse(
+        {
+            "canonical_url": canonical_url,
+            "title": title,
+            "video_id": video_id or "",
+            "timestamp_seconds": resolved_ts,
+            "existing_note_id": existing_note.id if existing_note else None,
+            "existing_item_count": len(existing_note.items) if existing_note else 0,
+            "transcript_status": transcript_status,
+            "snippet_text": snippet_text,
+            "snippet_segments": snippet_segments,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @api_router.post("/page-note/items", response_class=JSONResponse, status_code=201)
-def add_capture_item(
+async def add_capture_item(
     payload: AddCaptureItemRequest,
     current_user: UserRecord = Depends(require_api_user),
 ):
@@ -284,20 +383,47 @@ def add_capture_item(
     clean_word = " ".join(payload.word.split())
     if not clean_word:
         raise HTTPException(status_code=400, detail="Word cannot be empty.")
-    note, item = db_add_capture_item(
+
+    resolved_ts = (
+        payload.timestamp_seconds
+        if payload.timestamp_seconds is not None
+        else extract_timestamp_from_url(payload.url)
+    )
+    resolved_title = payload.title.strip()
+    if not resolved_title:
+        video_id = extract_youtube_video_id(payload.url)
+        if video_id:
+            existing = await run_in_threadpool(
+                db_get_page_note_by_url, current_user.id, canonical_url
+            )
+            if not existing or not existing.title.strip():
+                try:
+                    resolved_title = await run_in_threadpool(
+                        fetch_youtube_title, video_id, timeout=(1.5, 2.0)
+                    )
+                except Exception:
+                    resolved_title = ""
+
+    note, item = await run_in_threadpool(
+        db_add_capture_item,
         current_user.id,
         normalized_url=canonical_url,
-        title=payload.title,
+        title=resolved_title,
         word=clean_word,
         context=" ".join(payload.context.split()),
         definition_text=payload.definition_text,
-        timestamp_seconds=payload.timestamp_seconds,
+        timestamp_seconds=resolved_ts,
     )
-    all_words = get_all_words(current_user.id)
-    ipa_map = get_IPA_batch([item.word])
+    all_words = await run_in_threadpool(get_all_words, current_user.id)
+    ipa_map = await run_in_threadpool(get_IPA_batch, [item.word])
     return JSONResponse(
         {
             "url": note.url,
+            "note": {
+                "id": note.id,
+                "url": note.url,
+                "title": note.title,
+            },
             "item": _serialize_item(item, all_words, ipa_map),
         },
         status_code=201,

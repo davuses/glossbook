@@ -89,7 +89,26 @@ _YOUTUBE_HOSTS = frozenset(
         "youtu.be",
     }
 )
-_YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,}$")
+_YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+_TIMESTAMP_STRIP_HOSTS = frozenset(
+    {
+        "vimeo.com",
+        "www.vimeo.com",
+        "player.vimeo.com",
+        "twitch.tv",
+        "www.twitch.tv",
+        "m.twitch.tv",
+        "bilibili.com",
+        "www.bilibili.com",
+        "m.bilibili.com",
+        "dailymotion.com",
+        "www.dailymotion.com",
+    }
+)
+_MAX_TIMESTAMP_SECONDS = 86400 * 7
+_HMS_TIMESTAMP_RE = re.compile(
+    r"^(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s?)?$", re.IGNORECASE
+)
 _TRACKING_QUERY_PARAMS = frozenset(
     {
         "fbclid",
@@ -100,8 +119,117 @@ _TRACKING_QUERY_PARAMS = frozenset(
         "ref",
         "ref_src",
         "si",
+        "time_continue",
     }
 )
+
+
+def parse_timestamp_input(raw: str) -> int | None:
+    """Parse a timestamp token or user input into non-negative integer seconds.
+
+    Accepts integer seconds ('135', '135s'), HMS notation ('1h2m3s', '2m15s',
+    '45s'), and colon notation ('12:34', '1:02:15'). Rejects negative values,
+    out-of-range minutes/seconds (e.g. '1:99'), or values above 7 days.
+    """
+    token = (raw or "").strip()
+    if not token or len(token) > 32:
+        return None
+
+    if ":" in token:
+        parts = token.split(":")
+        if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+            return None
+        nums = [int(p) for p in parts]
+        if len(nums) == 2:
+            minutes, seconds = nums
+            if seconds >= 60:
+                return None
+            total = minutes * 60 + seconds
+        else:
+            hours, minutes, seconds = nums
+            if minutes >= 60 or seconds >= 60:
+                return None
+            total = hours * 3600 + minutes * 60 + seconds
+        return total if 0 <= total <= _MAX_TIMESTAMP_SECONDS else None
+
+    if token.isdigit():
+        total = int(token)
+        return total if 0 <= total <= _MAX_TIMESTAMP_SECONDS else None
+
+    m = _HMS_TIMESTAMP_RE.match(token)
+    if not m or not any(m.group(k) for k in ("h", "m", "s")):
+        return None
+    hours = int(m.group("h") or 0)
+    minutes = int(m.group("m") or 0)
+    seconds = int(m.group("s") or 0)
+    total = hours * 3600 + minutes * 60 + seconds
+    return total if 0 <= total <= _MAX_TIMESTAMP_SECONDS else None
+
+
+def extract_youtube_video_id(raw_url: str) -> str | None:
+    """Return the YouTube video ID for a YouTube video URL, or None otherwise."""
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return None
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    if host not in _YOUTUBE_HOSTS:
+        return None
+
+    query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+    path_parts = [p for p in parsed.path.split("/") if p]
+    video_id = ""
+    if host == "youtu.be" and path_parts:
+        video_id = path_parts[0]
+    elif parsed.path == "/watch":
+        for k, v in query_pairs:
+            if k == "v" and v:
+                video_id = v
+                break
+    elif len(path_parts) >= 2 and path_parts[0] in {"shorts", "live", "embed"}:
+        video_id = path_parts[1]
+
+    if video_id and _YOUTUBE_VIDEO_ID_RE.match(video_id):
+        return video_id
+    return None
+
+
+def extract_timestamp_from_url(raw_url: str) -> int | None:
+    """Extract a video/podcast timestamp in seconds from a URL's query or fragment.
+
+    Supports ?t=, &start=, &time_continue=, and fragment #t=... (e.g. YouTube
+    'Start at' share links, Vimeo #t=1m20s, Twitch ?t=0h12m34s).
+    """
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return None
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return None
+
+    query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+    for key in ("t", "start", "time_continue"):
+        for k, v in query_pairs:
+            if k.lower() == key:
+                ts = parse_timestamp_input(v)
+                if ts is not None:
+                    return ts
+
+    frag = parsed.fragment.strip()
+    if frag:
+        frag_pairs = urllib.parse.parse_qsl(frag, keep_blank_values=False)
+        for k, v in frag_pairs:
+            if k.lower() in {"t", "start"}:
+                ts = parse_timestamp_input(v)
+                if ts is not None:
+                    return ts
+        if frag.lower().startswith("t="):
+            ts = parse_timestamp_input(frag[2:])
+            if ts is not None:
+                return ts
+    return None
 
 
 def normalize_page_url(raw_url: str) -> str:
@@ -109,7 +237,8 @@ def normalize_page_url(raw_url: str) -> str:
 
     Canonicalizes YouTube video URLs (watch, youtu.be, shorts, live, embed,
     m., music.) to https://www.youtube.com/watch?v=<id> while leaving non-video
-    YouTube pages intact. Strips fragments and common tracking parameters.
+    YouTube pages intact. Strips fragments and common tracking parameters, plus
+    timestamp query parameters on known video hosts.
     """
     cleaned = raw_url.strip()
     parsed = urllib.parse.urlsplit(cleaned)
@@ -120,21 +249,9 @@ def normalize_page_url(raw_url: str) -> str:
     host = parsed.hostname.lower()
     query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
 
-    if host in _YOUTUBE_HOSTS:
-        video_id = ""
-        path_parts = [p for p in parsed.path.split("/") if p]
-        if host == "youtu.be" and path_parts:
-            video_id = path_parts[0]
-        elif parsed.path == "/watch":
-            for k, v in query_pairs:
-                if k == "v" and v:
-                    video_id = v
-                    break
-        elif len(path_parts) >= 2 and path_parts[0] in {"shorts", "live", "embed"}:
-            video_id = path_parts[1]
-
-        if video_id and _YOUTUBE_VIDEO_ID_RE.match(video_id):
-            return f"https://www.youtube.com/watch?v={video_id}"
+    yt_video_id = extract_youtube_video_id(cleaned)
+    if yt_video_id:
+        return f"https://www.youtube.com/watch?v={yt_video_id}"
 
     netloc = host
     if parsed.port is not None:
@@ -146,10 +263,17 @@ def normalize_page_url(raw_url: str) -> str:
     if path != "/":
         path = path.rstrip("/") or "/"
 
+    strip_video_ts = host in _TIMESTAMP_STRIP_HOSTS
     kept_params = sorted(
         (k, v)
         for k, v in query_pairs
-        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_PARAMS
+        if not k.lower().startswith("utm_")
+        and k.lower() not in _TRACKING_QUERY_PARAMS
+        and not (
+            strip_video_ts
+            and k.lower() in {"t", "start"}
+            and parse_timestamp_input(v) is not None
+        )
     )
     query = urllib.parse.urlencode(kept_params, doseq=True)
     return urllib.parse.urlunsplit((scheme, netloc, path, query, ""))

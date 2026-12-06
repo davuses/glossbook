@@ -17,10 +17,12 @@ os.environ.setdefault(
 os.environ.setdefault("DICTIONARY_HTTPS_ONLY", "true")
 
 import auth  # noqa: E402
+import capture  # noqa: E402
 import database  # noqa: E402
 import dictionary_api  # noqa: E402
 from main import app  # noqa: E402
 import thesaurus  # noqa: E402
+import transcript_service  # noqa: E402
 import utils  # noqa: E402
 
 
@@ -39,7 +41,13 @@ def isolated_db(monkeypatch, tmp_path):
         target_engine=test_engine,
     )
     monkeypatch.setattr(utils, "get_mw_dictionary_api_key", lambda: "")
+    monkeypatch.setattr(capture, "fetch_youtube_title", lambda *a, **kw: "")
+    monkeypatch.setattr(
+        capture, "fetch_youtube_transcript", lambda *a, **kw: ("not_configured", None)
+    )
     auth.clear_all_rate_limits()
+    capture._resolve_url_rate_limiter.clear()
+    transcript_service.clear_transcript_runtime_caches()
     utils.invalidate_words_cache()
     utils.invalidate_quiz_pool_cache()
     thesaurus.fetch_thesaurus_senses.cache_clear()
@@ -48,6 +56,8 @@ def isolated_db(monkeypatch, tmp_path):
         yield test_engine
     finally:
         auth.clear_all_rate_limits()
+        capture._resolve_url_rate_limiter.clear()
+        transcript_service.clear_transcript_runtime_caches()
         utils.invalidate_words_cache()
         utils.invalidate_quiz_pool_cache()
         thesaurus.fetch_thesaurus_senses.cache_clear()

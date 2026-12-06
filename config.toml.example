@@ -21,3 +21,10 @@ admin_password_hash = "$argon2id$..."
 # [ai]
 # gemini_api_key = "your-gemini-api-key"
 # model = "gemini-3.5-flash-lite"
+
+# Optional external YouTube transcript microservice (used by Mobile Quick Capture
+# on /inbox to auto-extract spoken context around pasted timestamped YouTube links).
+# Can also be provided via DICTIONARY_TRANSCRIPT_ENDPOINT_URL / DICTIONARY_TRANSCRIPT_API_TOKEN.
+# [transcript]
+# endpoint_url = "https://transcript.example.com"
+# api_token = "replace-with-shared-bearer-token"

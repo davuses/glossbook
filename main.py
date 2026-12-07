@@ -29,6 +29,7 @@ from changelog import LATEST_CHANGELOG_ID, get_changelog
 from ai_service import is_ai_configured
 from auth import (
     SESSION_MAX_AGE,
+    SlidingWindowLimiter,
     auth_template_context,
     authenticate,
     check_auth_rate_limit,
@@ -149,6 +150,8 @@ auth_settings = get_auth_settings()
 
 INVITE_TTL_SECONDS = 7 * 24 * 60 * 60
 PASSWORD_RESET_TTL_SECONDS = 24 * 60 * 60
+_ext_connect_rate_limiter = SlidingWindowLimiter(window_seconds=300, max_keys=2048)
+_EXT_CONNECT_LIMIT = 10
 EXTENSION_STORE_URL = (
     "https://chromewebstore.google.com/detail/bbflhibkimpjkeangmmdnaeiicgfeefn"
 )
@@ -486,6 +489,34 @@ def set_language(
         path="/",
     )
     return response
+
+
+_SW_JS_BODY = """\
+// Minimal pass-through Service Worker for PWA installability & Web Share Target.
+// Never caches authenticated HTML or API responses.
+self.addEventListener("install", () => {
+  self.skipWaiting();
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+self.addEventListener("fetch", () => {
+  // Network pass-through.
+});
+"""
+
+
+@app.get("/sw.js")
+async def service_worker_script():
+    return Response(
+        content=_SW_JS_BODY,
+        media_type="application/javascript; charset=utf-8",
+        headers={
+            "Service-Worker-Allowed": "/",
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -2007,6 +2038,51 @@ def create_api_token(
         current_user,
         new_token=raw_token,
         new_token_label=created.label,
+    )
+
+
+@protected_router.post("/account/tokens/connect", response_class=JSONResponse)
+async def connect_extension_token(
+    request: Request,
+    _: None = Depends(verify_header_csrf),
+    current_user: UserRecord = Depends(require_user),
+):
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        raise HTTPException(status_code=403, detail="Cross-site request blocked")
+    origin = request.headers.get("origin")
+    if origin:
+        expected_origin = f"{request.url.scheme}://{request.url.netloc}"
+        if origin != expected_origin:
+            raise HTTPException(status_code=403, detail="Invalid origin")
+
+    rate_key = f"ext-connect:{current_user.id}"
+    if _ext_connect_rate_limiter.is_limited(rate_key, _EXT_CONNECT_LIMIT):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many extension connect requests. Please wait a few minutes.",
+        )
+    _ext_connect_rate_limiter.record(rate_key)
+
+    label = "Chrome Side Panel"
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and isinstance(body.get("label"), str):
+            cleaned = body["label"].strip()[:64]
+            if cleaned:
+                label = cleaned
+    except Exception:
+        pass
+
+    raw_token, digest = generate_opaque_token()
+    created = db_create_api_token(current_user.id, label, digest)
+    return JSONResponse(
+        content={
+            "token": raw_token,
+            "token_id": created.id,
+            "label": created.label,
+            "server_url": str(request.base_url).rstrip("/"),
+        },
+        headers=_SENSITIVE_TOKEN_HEADERS,
     )
 
 

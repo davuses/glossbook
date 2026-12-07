@@ -21,6 +21,7 @@ const STRINGS = {
     show: "Show",
     hide: "Hide",
     get_token: "Get token ↗",
+    connect_via_account: "Connect via Glossbook Account ↗",
     update_available: "Extension v{version} is available",
     update_how: "How to update →",
     close_lookup: "Close lookup",
@@ -143,6 +144,7 @@ const STRINGS = {
     show: "显示",
     hide: "隐藏",
     get_token: "获取令牌 ↗",
+    connect_via_account: "通过 Glossbook 账号一键连接 ↗",
     update_available: "扩展有新版本 v{version}",
     update_how: "查看更新方法 →",
     close_lookup: "关闭查词",
@@ -622,13 +624,21 @@ function syncServerLinks() {
 }
 
 function syncGetTokenLink() {
-  if (!els.getTokenLink) return;
   const raw = cleanServerUrl(els.serverUrlInput ? els.serverUrlInput.value : state.serverUrl);
-  if (isHttpUrl(raw)) {
-    els.getTokenLink.href = raw + "/account#extension";
-    els.getTokenLink.hidden = false;
-  } else {
-    els.getTokenLink.hidden = true;
+  if (els.getTokenLink) {
+    if (isHttpUrl(raw)) {
+      els.getTokenLink.href = raw + "/account#extension";
+      els.getTokenLink.hidden = false;
+    } else {
+      els.getTokenLink.hidden = true;
+    }
+  }
+  const quickRow = document.getElementById("quick-connect-row");
+  const quickLink = document.getElementById("quick-connect-link");
+  if (quickRow && quickLink) {
+    const base = isHttpUrl(raw) ? raw : "https://dictionary.1000022.xyz";
+    quickLink.href = base + "/account#extension";
+    quickRow.hidden = hasConfig();
   }
 }
 
@@ -2555,6 +2565,27 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     return;
   }
   if (areaName === "local") {
+    if (changes.serverUrl || changes.apiToken) {
+      const nextUrl = cleanServerUrl(
+        changes.serverUrl ? changes.serverUrl.newValue || "" : state.serverUrl
+      );
+      const nextToken = (
+        changes.apiToken ? changes.apiToken.newValue || "" : state.apiToken
+      ).trim();
+      const changed = nextUrl !== state.serverUrl || nextToken !== state.apiToken;
+      if (changed) {
+        state.serverUrl = nextUrl;
+        state.apiToken = nextToken;
+        if (els.serverUrlInput) els.serverUrlInput.value = state.serverUrl;
+        if (els.apiTokenInput) els.apiTokenInput.value = state.apiToken;
+        syncServerLinks();
+        if (state.initialized && hasConfig()) {
+          setSettingsOpen(false);
+          fetchSummary({ force: true });
+          refreshActiveTab();
+        }
+      }
+    }
     if (changes.themePref) {
       const nextTheme = changes.themePref.newValue || "auto";
       if (nextTheme !== state.themePref) applyTheme(nextTheme);

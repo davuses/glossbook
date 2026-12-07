@@ -52,7 +52,7 @@
         </form>
     </section>
 
-    <section class="editorial-section" id="extension">
+    <section class="editorial-section" id="extension" data-glossbook-ext-connect="1">
         <h2>{{ t('account.ext_section_title') }} <span class="field-hint">v{{ extension_version }}</span></h2>
         <p class="section-desc">{{ t('account.ext_section_intro') }}</p>
 
@@ -64,8 +64,11 @@
         </ul>
 
         <div class="form-actions extension-store-cta">
-            <a class="button button-primary" href="{{ extension_store_url }}" target="_blank" rel="noopener noreferrer">{{ t('account.ext_cws_cta') }}</a>
+            <button type="button" class="button button-primary" id="ext-connect-btn" hidden>{{ t('account.ext_connect_btn') }}</button>
+            <a class="button button-primary" id="ext-store-link" href="{{ extension_store_url }}" target="_blank" rel="noopener noreferrer">{{ t('account.ext_cws_cta') }}</a>
         </div>
+        <p class="form-notice" id="ext-connect-notice" role="status" hidden></p>
+        <p class="form-error" id="ext-connect-error" role="alert" hidden></p>
 
         <details class="extension-guide"{% if not api_tokens %} open{% endif %}>
             <summary>{{ t('account.ext_guide_summary', version=extension_version) }}</summary>
@@ -130,6 +133,34 @@
         {% endif %}
     </section>
 
+    <section class="editorial-section" id="mobile-share">
+        <h2>{{ t('account.mobile_share_title') }}</h2>
+        <p class="section-desc">{{ t('account.mobile_share_intro') }}</p>
+
+        <details class="extension-guide">
+            <summary>{{ t('account.mobile_share_summary') }}</summary>
+            <div class="mobile-share-block">
+                <h3 class="mobile-share-os">{{ t('account.mobile_android_title') }}</h3>
+                <ol class="extension-steps">
+                    <li>{{ t('account.mobile_android_step1') }}</li>
+                    <li>{{ t('account.mobile_android_step2') }}</li>
+                </ol>
+            </div>
+            <div class="mobile-share-block">
+                <h3 class="mobile-share-os">{{ t('account.mobile_ios_title') }}</h3>
+                <ol class="extension-steps">
+                    <li>{{ t('account.mobile_ios_step1') }}</li>
+                    <li>{{ t('account.mobile_ios_step2') }}</li>
+                    <li>{{ t('account.mobile_ios_step3') }}</li>
+                </ol>
+                <div class="secret-box-row mobile-share-template-row">
+                    <input type="text" class="secret-input" id="ios-shortcut-url-template" value="{{ server_url }}/inbox?url=" readonly aria-label="{{ t('account.mobile_ios_url_label') }}">
+                    <button type="button" class="button copy-secret-btn" data-copy-target="ios-shortcut-url-template">{{ t('account.copy') }}</button>
+                </div>
+            </div>
+        </details>
+    </section>
+
     <section class="editorial-section">
         <h2>{{ t('account.pw_title') }}</h2>
         {% if password_notice %}<p class="form-notice" role="status">{{ password_notice }}</p>{% endif %}
@@ -159,6 +190,136 @@ document.addEventListener("DOMContentLoaded", function () {
     }
     openExtensionGuideIfHash();
     window.addEventListener("hashchange", openExtensionGuideIfHash);
+
+    // 1-click Chrome Extension connect handshake (extension v1.3.2+)
+    const extConnectBtn = document.getElementById("ext-connect-btn");
+    const extStoreLink = document.getElementById("ext-store-link");
+    const extConnectNotice = document.getElementById("ext-connect-notice");
+    const extConnectError = document.getElementById("ext-connect-error");
+    const pendingExtRequests = new Map();
+
+    function showExtConnectButton() {
+        if (!extConnectBtn) return;
+        extConnectBtn.hidden = false;
+        if (extStoreLink) {
+            extStoreLink.classList.remove("button-primary");
+            extStoreLink.classList.add("button-ghost");
+        }
+    }
+
+    if (document.documentElement.dataset.glossbookExtensionVersion) {
+        showExtConnectButton();
+    }
+    window.addEventListener("glossbook:extension-ready", showExtConnectButton);
+
+    window.addEventListener("message", (event) => {
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== "object" || !msg.requestId) return;
+        if (
+            msg.type === "glossbook:get-connect-status-result" ||
+            msg.type === "glossbook:connect-extension-result"
+        ) {
+            const resolver = pendingExtRequests.get(msg.requestId);
+            if (resolver) {
+                pendingExtRequests.delete(msg.requestId);
+                resolver(msg);
+            }
+        }
+    });
+
+    function askExtension(type, payload, timeoutMs = 4000) {
+        return new Promise((resolve) => {
+            const requestId = "gb_" + Math.random().toString(36).slice(2) + "_" + Date.now();
+            const timer = setTimeout(() => {
+                pendingExtRequests.delete(requestId);
+                resolve({ ok: false, error: "timeout" });
+            }, timeoutMs);
+            pendingExtRequests.set(requestId, (resp) => {
+                clearTimeout(timer);
+                resolve(resp);
+            });
+            window.postMessage(
+                Object.assign({ type, requestId }, payload || {}),
+                window.location.origin
+            );
+        });
+    }
+
+    if (extConnectBtn) {
+        extConnectBtn.addEventListener("click", async () => {
+            if (extConnectNotice) { extConnectNotice.hidden = true; extConnectNotice.textContent = ""; }
+            if (extConnectError) { extConnectError.hidden = true; extConnectError.textContent = ""; }
+            extConnectBtn.disabled = true;
+            const origLabel = extConnectBtn.textContent;
+            extConnectBtn.textContent = uiText("ext_connect_working", null, "Connecting…");
+
+            try {
+                // Step 1: check extension status before minting a token so we don't leave orphan tokens
+                const statusResp = await askExtension("glossbook:get-connect-status", {}, 2500);
+                if (!statusResp || !statusResp.ok) {
+                    throw new Error(
+                        uiText("ext_connect_not_detected", null, "Extension did not respond. Reload this page or use the manual token steps below.")
+                    );
+                }
+                if (statusResp.alreadyConnectedOtherServer) {
+                    throw new Error(
+                        uiText("ext_connect_other_server", null, "Extension is already connected to another Glossbook server. Switch servers in Side Panel Settings first.")
+                    );
+                }
+
+                // Step 2: mint a dedicated API token via CSRF-protected JSON endpoint
+                const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+                const csrfToken = csrfMeta ? csrfMeta.getAttribute("content") || "" : "";
+                const tokenData = await fetchJson("/account/tokens/connect", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRF-Token": csrfToken,
+                    },
+                    body: JSON.stringify({ label: "Chrome Side Panel" }),
+                });
+
+                // Step 3: hand token to extension (background derives serverUrl from tab origin & validates live)
+                const connectResp = await askExtension(
+                    "glossbook:connect-extension",
+                    { apiToken: tokenData.token },
+                    8000
+                );
+                if (!connectResp || !connectResp.ok) {
+                    if (connectResp && connectResp.error === "already_connected_other_server") {
+                        throw new Error(
+                            uiText("ext_connect_other_server", null, "Extension is already connected to another Glossbook server. Switch servers in Side Panel Settings first.")
+                        );
+                    }
+                    throw new Error(
+                        uiText("ext_connect_failed", null, "Could not connect extension. Try generating a token manually below.")
+                    );
+                }
+
+                if (extConnectNotice) {
+                    extConnectNotice.textContent = uiText(
+                        "ext_connect_success",
+                        null,
+                        "Chrome extension connected! Open the Glossbook Side Panel from your Chrome toolbar."
+                    );
+                    extConnectNotice.hidden = false;
+                }
+                const guide = document.querySelector("#extension .extension-guide");
+                if (guide) guide.open = false;
+            } catch (err) {
+                if (extConnectError) {
+                    extConnectError.textContent =
+                        (err && err.message) ||
+                        uiText("ext_connect_failed", null, "Could not connect extension. Try generating a token manually below.");
+                    extConnectError.hidden = false;
+                }
+            } finally {
+                extConnectBtn.disabled = false;
+                extConnectBtn.textContent = origLabel;
+            }
+        });
+    }
 
     document.querySelectorAll(".copy-secret-btn").forEach((btn) => {
         btn.addEventListener("click", () => {

@@ -3,6 +3,7 @@
   "short_name": "Glossbook",
   "description": "Personal English vocabulary builder and active-recall web app",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#1f6f8b",
@@ -18,7 +19,16 @@
       "type": "image/png"
     }
   ],
+  "share_target": {
+    "action": "/inbox",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "launch_handler": {
-    "client_mode": "focus-existing"
+    "client_mode": "navigate-existing"
   }
 }

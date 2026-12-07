@@ -2223,6 +2223,23 @@ body.page-narrow .app-main > article {
   margin-bottom: 14px;
 }
 
+.mobile-share-block + .mobile-share-block {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mobile-share-os {
+  margin: 12px 0 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--heading);
+}
+
+.mobile-share-template-row {
+  margin-top: 8px;
+}
+
 .extension-guide {
   padding: 14px 16px;
   border: 1px solid var(--border-subtle);

@@ -20,6 +20,7 @@ import auth  # noqa: E402
 import capture  # noqa: E402
 import database  # noqa: E402
 import dictionary_api  # noqa: E402
+import main  # noqa: E402
 from main import app  # noqa: E402
 import thesaurus  # noqa: E402
 import transcript_service  # noqa: E402
@@ -47,6 +48,7 @@ def isolated_db(monkeypatch, tmp_path):
     )
     auth.clear_all_rate_limits()
     capture._resolve_url_rate_limiter.clear()
+    main._ext_connect_rate_limiter.clear()
     transcript_service.clear_transcript_runtime_caches()
     utils.invalidate_words_cache()
     utils.invalidate_quiz_pool_cache()

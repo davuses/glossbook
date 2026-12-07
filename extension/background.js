@@ -591,9 +591,114 @@ chrome.commands.onCommand.addListener((command, tab) => {
   captureTabAndStore(tab);
 });
 
+function parseAccountTabOrigin(sender) {
+  if (!sender || !sender.tab || !sender.tab.active || sender.frameId !== 0) {
+    return null;
+  }
+  const rawUrl = sender.tab.url || "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.pathname !== "/account") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
   if (sender && sender.id && sender.id !== chrome.runtime.id) return false;
+
+  if (message.type === "getConnectStatus") {
+    (async () => {
+      try {
+        const origin = parseAccountTabOrigin(sender);
+        if (!origin) {
+          sendResponse({ ok: false, error: "invalid_sender" });
+          return;
+        }
+        const cfg = await getStoredAuth();
+        const hasExisting = Boolean(cfg.serverUrl && cfg.apiToken);
+        let existingOrigin = "";
+        if (hasExisting) {
+          try {
+            existingOrigin = new URL(cfg.serverUrl).origin;
+          } catch {
+            existingOrigin = "";
+          }
+        }
+        sendResponse({
+          ok: true,
+          alreadyConnectedOtherServer: Boolean(
+            hasExisting && existingOrigin && existingOrigin !== origin
+          ),
+          connectedToThisOrigin: Boolean(hasExisting && existingOrigin === origin),
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "connectExtension") {
+    (async () => {
+      try {
+        const origin = parseAccountTabOrigin(sender);
+        if (!origin) {
+          sendResponse({ ok: false, error: "invalid_sender" });
+          return;
+        }
+        const apiToken = String(message.apiToken || "").trim();
+        if (!apiToken) {
+          sendResponse({ ok: false, error: "missing_token" });
+          return;
+        }
+        const cfg = await getStoredAuth();
+        if (cfg.serverUrl && cfg.apiToken) {
+          let existingOrigin = "";
+          try {
+            existingOrigin = new URL(cfg.serverUrl).origin;
+          } catch {
+            existingOrigin = "";
+          }
+          if (existingOrigin && existingOrigin !== origin) {
+            sendResponse({ ok: false, error: "already_connected_other_server" });
+            return;
+          }
+        }
+        const signal =
+          typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+            ? AbortSignal.timeout(8000)
+            : undefined;
+        const resp = await fetch(`${origin}/api/v1/summary`, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            Accept: "application/json",
+          },
+          cache: "no-store",
+          signal,
+        });
+        if (!resp.ok) {
+          sendResponse({ ok: false, error: "token_validation_failed" });
+          return;
+        }
+        const data = await resp.json().catch(() => null);
+        if (!data || typeof data.due_count !== "number") {
+          sendResponse({ ok: false, error: "invalid_server_response" });
+          return;
+        }
+        await chrome.storage.local.set({ serverUrl: origin, apiToken });
+        await refreshDueBadge();
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
 
   if (message.type === "syncBadge") {
     (async () => {

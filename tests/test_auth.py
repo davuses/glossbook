@@ -48,6 +48,7 @@ def test_all_non_login_routes_require_authentication():
         ("POST", "/reset-password"),
         ("POST", "/language"),
         ("GET", "/privacy"),
+        ("GET", "/sw.js"),
     }
     admin_prefixes = ("/notes/", "/view_note/", "/edit_note/", "/admin")
     for route in main.app.routes:
@@ -286,3 +287,130 @@ def test_environment_overrides_toml_auth_settings(monkeypatch):
         assert settings.https_only is False
     finally:
         auth.get_auth_settings.cache_clear()
+
+
+async def test_pwa_service_worker_and_share_target_manifest(client):
+    import json
+    from pathlib import Path
+
+    sw_resp = await client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert "javascript" in sw_resp.headers["content-type"].lower()
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    assert sw_resp.headers.get("cache-control") == "no-cache"
+    assert sw_resp.headers.get("x-content-type-options") == "nosniff"
+    assert "respondWith" not in sw_resp.text
+
+    manifest = json.loads(
+        (Path(__file__).resolve().parent.parent / "static" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert manifest["scope"] == "/"
+    assert manifest["launch_handler"]["client_mode"] == "navigate-existing"
+    assert manifest["share_target"]["action"] == "/inbox"
+    assert manifest["share_target"]["method"] == "GET"
+    assert manifest["share_target"]["params"]["url"] == "url"
+    assert manifest["share_target"]["params"]["text"] == "text"
+
+
+async def test_login_preserves_inbox_share_target_query_params(client, admin_user):
+    shared_path = "/inbox?url=https%3A%2F%2Fyoutu.be%2F8jPQjjsBbIc%3Ft%3D42&text=hi"
+    anon = await client.get(shared_path, follow_redirects=False)
+    assert anon.status_code == 303
+    login_loc = anon.headers["location"]
+    assert login_loc.startswith("/login?next=")
+
+    login_page = await client.get(login_loc)
+    assert login_page.status_code == 200
+    csrf_token = _csrf_from_html(login_page.text)
+    next_match = re.search(r'name="next_path" value="(/inbox[^"]+)"', login_page.text)
+    assert next_match is not None
+    import html as _html
+    decoded_next = _html.unescape(next_match.group(1))
+    assert decoded_next == shared_path
+
+    post_resp = await client.post(
+        "/login",
+        data={
+            "username": "test-admin",
+            "password": "correct horse battery staple",
+            "next_path": decoded_next,
+            "csrf_token": csrf_token,
+        },
+        follow_redirects=False,
+    )
+    assert post_resp.status_code == 303
+    assert post_resp.headers["location"] == shared_path
+
+
+async def test_extension_connect_token_security_and_rate_limit(client, admin_user):
+    # Unauthenticated -> 303 redirect (protected browser route)
+    anon = await client.post("/account/tokens/connect", follow_redirects=False)
+    assert anon.status_code in (303, 401)
+
+    await _login(client)
+    acct = await client.get("/account")
+    assert acct.status_code == 200
+    assert 'data-glossbook-ext-connect="1"' in acct.text
+    assert 'id="ext-connect-btn"' in acct.text
+    assert 'id="ios-shortcut-url-template"' in acct.text
+    csrf_token = _csrf_from_html(acct.text)
+
+    # Missing CSRF header -> 403
+    no_csrf = await client.post("/account/tokens/connect", json={"label": "Test"})
+    assert no_csrf.status_code == 403
+
+    # Cross-site Sec-Fetch-Site -> 403
+    cross_site = await client.post(
+        "/account/tokens/connect",
+        headers={"X-CSRF-Token": csrf_token, "Sec-Fetch-Site": "cross-site"},
+        json={"label": "Test"},
+    )
+    assert cross_site.status_code == 403
+
+    # Mismatched Origin -> 403
+    bad_origin = await client.post(
+        "/account/tokens/connect",
+        headers={"X-CSRF-Token": csrf_token, "Origin": "https://evil.example"},
+        json={"label": "Test"},
+    )
+    assert bad_origin.status_code == 403
+
+    # Valid connect mints working Bearer token with sensitive headers
+    expected_origin = str(client.base_url).rstrip("/")
+    ok_resp = await client.post(
+        "/account/tokens/connect",
+        headers={"X-CSRF-Token": csrf_token, "Origin": expected_origin},
+        json={"label": "Chrome Side Panel"},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.headers.get("cache-control") == "no-store"
+    assert ok_resp.headers.get("referrer-policy") == "no-referrer"
+    data = ok_resp.json()
+    assert data["token"]
+    assert data["label"] == "Chrome Side Panel"
+    assert data["server_url"] == expected_origin
+
+    # Verify minted token works against /api/v1/summary
+    summary_resp = await client.get(
+        "/api/v1/summary",
+        headers={"Authorization": f"Bearer {data['token']}"},
+    )
+    assert summary_resp.status_code == 200
+    assert isinstance(summary_resp.json()["due_count"], int)
+
+    # Rate limit triggers after 10 requests in 5 minutes (1 already sent above)
+    for _ in range(9):
+        r = await client.post(
+            "/account/tokens/connect",
+            headers={"X-CSRF-Token": csrf_token},
+            json={"label": "Burst"},
+        )
+        assert r.status_code == 200
+    limited = await client.post(
+        "/account/tokens/connect",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"label": "Burst"},
+    )
+    assert limited.status_code == 429

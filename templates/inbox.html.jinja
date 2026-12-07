@@ -1662,6 +1662,34 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
+    // Auto-populate Quick link capture from Android Web Share Target / iOS Shortcut (?url=... or ?text=...)
+    if (qcUrlInput && window.location.search) {
+        try {
+            const params = new URLSearchParams(window.location.search);
+            const rawShared = (params.get("url") || "").trim() || (params.get("text") || "").trim();
+            if (rawShared) {
+                let extracted = extractUrlFromText(rawShared);
+                if (/^https?:\/\/\S+/i.test(extracted)) {
+                    // Fallback if an iOS Shortcut forgot URL-encoding and split &t=... into a separate param
+                    const strayT = (params.get("t") || "").trim();
+                    if (
+                        strayT &&
+                        /(?:youtube\.com|youtu\.be)/i.test(extracted) &&
+                        !/[?&]t=/.test(extracted)
+                    ) {
+                        extracted += (extracted.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(strayT);
+                    }
+                    qcUrlInput.value = extracted;
+                    if (qcClearBtn) qcClearBtn.hidden = false;
+                    resolveQuickCaptureUrl();
+                    if (typeof history.replaceState === "function") {
+                        history.replaceState(null, "", "/inbox");
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
     // Keyboard triage (j/k move, a add, l lookup, e edit, p play)
     document.addEventListener("keydown", (event) => {
         if (shouldIgnoreShortcut(event)) return;

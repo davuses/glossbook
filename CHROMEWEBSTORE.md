@@ -131,6 +131,7 @@ English
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.3.2 | 2026-12-07 | Zero-friction 1-click Extension Sign-In from Glossbook `/account`, live Side Panel auto-sync on credential change, and Connect via Glossbook Account shortcut in Settings. | Pending review |
 | 1.3.1 | 2026-12-05 | Initial Chrome Web Store submission: MW Collegiate Dictionary lookup, Double-Click / Selection Lookup Popover, per-page Side Panel notes & capture, YouTube timestamp capture, AI Explain/Draft, Glossbook Search, and due-review badge. | Published |
 
 ---

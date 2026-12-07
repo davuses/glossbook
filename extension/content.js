@@ -1042,4 +1042,103 @@
     },
     { passive: true, signal }
   );
+
+  // 1-click Extension Connect bridge on Glossbook /account page
+  if (
+    (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+    window.location.pathname === "/account" &&
+    document.querySelector("[data-glossbook-ext-connect]")
+  ) {
+    try {
+      const version =
+        chrome.runtime && typeof chrome.runtime.getManifest === "function"
+          ? chrome.runtime.getManifest().version || "1.3.2"
+          : "1.3.2";
+      document.documentElement.dataset.glossbookExtensionVersion = version;
+      window.dispatchEvent(new CustomEvent("glossbook:extension-ready", { detail: { version } }));
+    } catch (_) {}
+
+    window.addEventListener(
+      "message",
+      (event) => {
+        if (teardownIfInvalidated()) return;
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== "object" || !msg.requestId) return;
+
+        if (msg.type === "glossbook:get-connect-status") {
+          try {
+            chrome.runtime.sendMessage({ type: "getConnectStatus" }, (resp) => {
+              if (chrome.runtime.lastError) {
+                window.postMessage(
+                  {
+                    type: "glossbook:get-connect-status-result",
+                    requestId: msg.requestId,
+                    ok: false,
+                    error: "runtime_error",
+                  },
+                  window.location.origin
+                );
+                return;
+              }
+              window.postMessage(
+                Object.assign(
+                  { type: "glossbook:get-connect-status-result", requestId: msg.requestId },
+                  resp || { ok: false, error: "no_response" }
+                ),
+                window.location.origin
+              );
+            });
+          } catch (_) {
+            teardownIfInvalidated();
+          }
+          return;
+        }
+
+        if (msg.type === "glossbook:connect-extension") {
+          if (!navigator.userActivation || !navigator.userActivation.isActive) {
+            window.postMessage(
+              {
+                type: "glossbook:connect-extension-result",
+                requestId: msg.requestId,
+                ok: false,
+                error: "user_activation_required",
+              },
+              window.location.origin
+            );
+            return;
+          }
+          try {
+            chrome.runtime.sendMessage(
+              { type: "connectExtension", apiToken: String(msg.apiToken || "") },
+              (resp) => {
+                if (chrome.runtime.lastError) {
+                  window.postMessage(
+                    {
+                      type: "glossbook:connect-extension-result",
+                      requestId: msg.requestId,
+                      ok: false,
+                      error: "runtime_error",
+                    },
+                    window.location.origin
+                  );
+                  return;
+                }
+                window.postMessage(
+                  Object.assign(
+                    { type: "glossbook:connect-extension-result", requestId: msg.requestId },
+                    resp || { ok: false, error: "no_response" }
+                  ),
+                  window.location.origin
+                );
+              }
+            );
+          } catch (_) {
+            teardownIfInvalidated();
+          }
+        }
+      },
+      { signal }
+    );
+  }
 })();

@@ -1,0 +1,187 @@
+name: Publish Chrome Extension
+
+on:
+  push:
+    tags:
+      - "extension-v*"
+  workflow_dispatch:
+    inputs:
+      submit_to_cws:
+        description: "Upload and submit to Chrome Web Store (requires CWS_* secrets)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify extension version parity
+        id: version
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+
+          manifest = json.loads(pathlib.Path("extension/manifest.json").read_text(encoding="utf-8"))
+          ext_ver = manifest["version"]
+
+          utils_text = pathlib.Path("utils.py").read_text(encoding="utf-8")
+          m = re.search(r'^EXTENSION_VERSION\s*=\s*"([^"]+)"', utils_text, re.M)
+          if not m or m.group(1) != ext_ver:
+              sys.exit(f"Version mismatch: manifest.json={ext_ver}, utils.py={m.group(1) if m else 'missing'}")
+
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_name.startswith("extension-v"):
+              tag_ver = ref_name.removeprefix("extension-v")
+              if tag_ver != ext_ver:
+                  sys.exit(f"Tag mismatch: tag={tag_ver}, manifest.json={ext_ver}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={ext_ver}\n")
+              fh.write(f"zip_name=glossbook-extension-v{ext_ver}.zip\n")
+              fh.write(f"tag=extension-v{ext_ver}\n")
+          print(f"Verified extension version {ext_ver}")
+          PY
+
+      - name: Package extension zip
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, zipfile
+
+          src = pathlib.Path("extension")
+          zip_name = os.environ["ZIP_NAME"]
+          files = sorted(p for p in src.rglob("*") if p.is_file())
+          with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED) as zf:
+              for f in files:
+                  zf.write(f, f.relative_to(src).as_posix())
+          print(f"Packaged {len(files)} files into {zip_name}")
+          PY
+        env:
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: glossbook-extension-v${{ steps.version.outputs.version }}
+          path: ${{ steps.version.outputs.zip_name }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/extension-v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_NAME" --clobber
+          else
+            gh release create "$TAG" "$ZIP_NAME" \
+              --title "Glossbook Side Panel v${VERSION}" \
+              --notes "Chrome Side Panel extension v${VERSION}."
+          fi
+
+      - name: Upload and submit to Chrome Web Store (API v2)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.submit_to_cws }}
+        env:
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+
+          required = [
+              "CWS_PUBLISHER_ID",
+              "CWS_EXTENSION_ID",
+              "CWS_CLIENT_ID",
+              "CWS_CLIENT_SECRET",
+              "CWS_REFRESH_TOKEN",
+          ]
+          missing = [k for k in required if not os.environ.get(k, "").strip()]
+          if missing:
+              print(f"Skipping Chrome Web Store upload — missing secrets: {', '.join(missing)}")
+              sys.exit(0)
+
+          publisher_id = os.environ["CWS_PUBLISHER_ID"].strip()
+          extension_id = os.environ["CWS_EXTENSION_ID"].strip()
+          zip_path = os.environ["ZIP_NAME"]
+
+          def http_json(url, *, method="GET", headers=None, data=None):
+              req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as resp:
+                      return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+              except urllib.error.HTTPError as exc:
+                  body = exc.read().decode("utf-8", errors="replace")
+                  sys.exit(f"HTTP {exc.code} from {url}: {body}")
+
+          # 1. Exchange refresh token for access token
+          token_data = urllib.parse.urlencode({
+              "client_id": os.environ["CWS_CLIENT_ID"].strip(),
+              "client_secret": os.environ["CWS_CLIENT_SECRET"].strip(),
+              "refresh_token": os.environ["CWS_REFRESH_TOKEN"].strip(),
+              "grant_type": "refresh_token",
+          }).encode("utf-8")
+          _, token_resp = http_json(
+              "https://oauth2.googleapis.com/token",
+              method="POST",
+              headers={"Content-Type": "application/x-www-form-urlencoded"},
+              data=token_data,
+          )
+          access_token = token_resp.get("access_token")
+          if not access_token:
+              sys.exit("Failed to obtain OAuth access token from Google.")
+
+          auth_headers = {"Authorization": f"Bearer {access_token}"}
+          item_path = f"publishers/{publisher_id}/items/{extension_id}"
+
+          # 2. Upload package via CWS API v2
+          with open(zip_path, "rb") as fh:
+              zip_bytes = fh.read()
+          _, upload_resp = http_json(
+              f"https://chromewebstore.googleapis.com/upload/v2/{item_path}:upload",
+              method="POST",
+              headers={**auth_headers, "Content-Type": "application/zip"},
+              data=zip_bytes,
+          )
+          upload_state = upload_resp.get("uploadState", "")
+          print("Upload response:", json.dumps(upload_resp))
+
+          # 3. Poll fetchStatus if async upload is IN_PROGRESS
+          if upload_state == "IN_PROGRESS":
+              for attempt in range(20):
+                  time.sleep(3)
+                  _, status_resp = http_json(
+                      f"https://chromewebstore.googleapis.com/v2/{item_path}:fetchStatus",
+                      method="GET",
+                      headers=auth_headers,
+                  )
+                  async_state = status_resp.get("lastAsyncUploadState", "")
+                  print(f"Poll {attempt + 1}: lastAsyncUploadState={async_state}")
+                  if async_state == "SUCCEEDED":
+                      upload_state = "SUCCEEDED"
+                      break
+                  if async_state == "FAILED":
+                      sys.exit(f"Async CWS upload failed: {json.dumps(status_resp)}")
+
+          if upload_state != "SUCCEEDED":
+              sys.exit(f"Upload did not succeed (state={upload_state}): {json.dumps(upload_resp)}")
+
+          # 4. Submit for review via CWS API v2 :publish
+          _, pub_resp = http_json(
+              f"https://chromewebstore.googleapis.com/v2/{item_path}:publish",
+              method="POST",
+              headers={**auth_headers, "Content-Type": "application/json"},
+              data=b"{}",
+          )
+          print("Publish response:", json.dumps(pub_resp))
+          PY

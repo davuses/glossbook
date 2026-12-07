@@ -153,3 +153,20 @@ To test all features during review:
 ### Known Issues / Limitations
 - Remember to create a dedicated non-admin `cws-reviewer` account with 3–5 sample words and a fresh API token before submitting, and revoke or keep it isolated afterwards.
 - Never include `CHROMEWEBSTORE.md` or `store-assets/` inside the uploaded ZIP (package only the contents of `extension/`).
+
+---
+
+## Automated Publishing (GitHub Actions + CWS API v2)
+
+Pushing a version tag (e.g. `git tag extension-v1.3.2 && git push origin extension-v1.3.2`) or manually running **Actions → Publish Chrome Extension** triggers `.github/workflows/publish-extension.yml`, which:
+1. Verifies `extension/manifest.json` matches `utils.py` (`EXTENSION_VERSION`) and the git tag.
+2. Packages `extension/` into `glossbook-extension-v<version>.zip` and attaches it to the matching GitHub Release.
+3. Uploads the `.zip` and submits it for review via the **Chrome Web Store API v2** (`:upload` → `:fetchStatus` → `:publish`).
+
+### One-Time GitHub Repository Secrets
+Add these 5 secrets under **GitHub Repo → Settings → Secrets and variables → Actions**:
+- `CWS_PUBLISHER_ID`: `af55c59f-fb94-4d84-b6dd-df825b53d515`
+- `CWS_EXTENSION_ID`: `bbflhibkimpjkeangmmdnaeiicgfeefn`
+- `CWS_CLIENT_ID`: OAuth Desktop Client ID from Google Cloud Console (with **Chrome Web Store API** enabled)
+- `CWS_CLIENT_SECRET`: OAuth Desktop Client Secret
+- `CWS_REFRESH_TOKEN`: OAuth refresh token granted with scope `https://www.googleapis.com/auth/chromewebstore`

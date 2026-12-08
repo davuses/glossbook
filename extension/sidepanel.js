@@ -284,6 +284,7 @@ const state = {
   jotLookupWord: "",
   noticeKind: null,
   tabId: null,
+  boundTabId: null,
   rawUrl: "",
   canonicalUrl: "",
   title: "",
@@ -2565,12 +2566,19 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
   if (state.windowId !== null && activeInfo.windowId !== state.windowId) {
     return;
   }
+  if (state.boundTabId !== null && activeInfo.tabId !== state.boundTabId) {
+    return;
+  }
   refreshActiveTab();
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (!tab.active) return;
-  if (state.windowId !== null && tab.windowId !== state.windowId) return;
+  if (state.boundTabId !== null) {
+    if (tabId !== state.boundTabId) return;
+  } else {
+    if (!tab.active) return;
+    if (state.windowId !== null && tab.windowId !== state.windowId) return;
+  }
   if (changeInfo.url) {
     loadPageForTab(tab);
   } else if (changeInfo.title && tabId === state.tabId) {
@@ -2661,6 +2669,25 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 });
 
+let sidePanelPort = null;
+
+function notifySidePanelTab(tabId) {
+  if (typeof tabId !== "number") return;
+  try {
+    if (!sidePanelPort && chrome.runtime && typeof chrome.runtime.connect === "function") {
+      sidePanelPort = chrome.runtime.connect({ name: "glossbook-sidepanel" });
+      sidePanelPort.onDisconnect.addListener(() => {
+        sidePanelPort = null;
+      });
+    }
+    if (sidePanelPort) {
+      sidePanelPort.postMessage({ type: "sidepanelTab", tabId });
+    }
+  } catch {
+    sidePanelPort = null;
+  }
+}
+
 (async function init() {
   try {
     const win = await chrome.windows.getCurrent();
@@ -2670,6 +2697,8 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
   await loadSettings();
   await Promise.all([refreshActiveTab(), fetchSummary({ force: true })]);
+  state.boundTabId = state.tabId;
+  notifySidePanelTab(state.boundTabId);
   state.initialized = true;
   await consumePendingCapture();
 })();

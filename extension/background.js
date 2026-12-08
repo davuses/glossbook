@@ -79,11 +79,65 @@ async function refreshDueBadge() {
   }
 }
 
-chrome.sidePanel
-  .setPanelBehavior({ openPanelOnActionClick: true })
-  .catch((err) => console.error("setPanelBehavior failed:", err));
+const openPanelTabs = new Set();
+
+function configureTabOnlySidePanel() {
+  chrome.sidePanel
+    .setPanelBehavior({ openPanelOnActionClick: false })
+    .catch((err) => console.error("setPanelBehavior failed:", err));
+  chrome.sidePanel
+    .setOptions({ enabled: false })
+    .catch((err) => console.error("sidePanel.setOptions(global) failed:", err));
+}
+
+function openSidePanelForTab(tab) {
+  if (!tab || typeof tab.id !== "number") return;
+  // Call setOptions and open synchronously in the user-gesture turn so Chrome
+  // preserves the user-gesture token for sidePanel.open({ tabId }).
+  chrome.sidePanel
+    .setOptions({ tabId: tab.id, path: "sidepanel.html", enabled: true })
+    .catch((err) => console.error("sidePanel.setOptions failed:", err));
+  chrome.sidePanel
+    .open({ tabId: tab.id })
+    .catch((err) => console.error("sidePanel.open failed:", err));
+}
+
+configureTabOnlySidePanel();
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port || port.name !== "glossbook-sidepanel") return;
+  let boundTabId = null;
+  port.onMessage.addListener((msg) => {
+    if (msg && msg.type === "sidepanelTab" && typeof msg.tabId === "number") {
+      if (boundTabId !== null && boundTabId !== msg.tabId) {
+        openPanelTabs.delete(boundTabId);
+      }
+      boundTabId = msg.tabId;
+      openPanelTabs.add(boundTabId);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    if (boundTabId !== null) {
+      openPanelTabs.delete(boundTabId);
+      boundTabId = null;
+    }
+  });
+});
+
+chrome.action.onClicked.addListener((tab) => {
+  if (!tab || typeof tab.id !== "number") return;
+  if (openPanelTabs.has(tab.id)) {
+    openPanelTabs.delete(tab.id);
+    chrome.sidePanel
+      .setOptions({ tabId: tab.id, enabled: false })
+      .catch((err) => console.error("sidePanel close failed:", err));
+    return;
+  }
+  openSidePanelForTab(tab);
+});
 
 chrome.runtime.onInstalled.addListener(() => {
+  configureTabOnlySidePanel();
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "jot-to-dictionary",
@@ -96,6 +150,7 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
+  configureTabOnlySidePanel();
   ensureBadgeAlarm();
   refreshDueBadge();
 });
@@ -577,17 +632,13 @@ async function resolveTargetTab(message) {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== "jot-to-dictionary" || !tab) return;
   // Open side panel synchronously first to keep Chrome's user-gesture token.
-  chrome.sidePanel
-    .open({ windowId: tab.windowId })
-    .catch((err) => console.error("sidePanel.open failed:", err));
+  openSidePanelForTab(tab);
   captureTabAndStore(tab, info.selectionText || "");
 });
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command !== "quick-jot" || !tab) return;
-  chrome.sidePanel
-    .open({ windowId: tab.windowId })
-    .catch((err) => console.error("sidePanel.open failed:", err));
+  openSidePanelForTab(tab);
   captureTabAndStore(tab);
 });
 

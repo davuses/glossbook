@@ -52,7 +52,7 @@ from thesaurus import ThesaurusSense, fetch_thesaurus_senses, lookup_thesaurus
 logger = logging.getLogger(__name__)
 
 ENTRY_TEXT_SEPARATOR = " - "
-EXTENSION_VERSION = "1.3.3"
+EXTENSION_VERSION = "1.3.4"
 
 
 def parse_entry_text(text: str) -> tuple[str, str]:

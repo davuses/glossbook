@@ -184,7 +184,7 @@ async function getStoredAuth() {
   const popoverTrigger =
     stored.popoverTrigger === "alt_dblclick" || stored.popoverTrigger === "off"
       ? stored.popoverTrigger
-      : "dblclick_select";
+      : "dblclick";
   const mutedHosts = Array.isArray(stored.mutedHosts)
     ? stored.mutedHosts.filter((h) => typeof h === "string" && h.trim())
     : [];

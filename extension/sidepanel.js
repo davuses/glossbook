@@ -122,7 +122,7 @@ const STRINGS = {
     usage_append_failed: "Could not add usage: {err}",
     failed: "Failed",
     settings_popover_label: "Lookup popover",
-    popover_dblclick_select: "Double-click & selection",
+    popover_dblclick: "Double-click",
     popover_alt_dblclick: "Alt + double-click",
     popover_off: "Off",
     settings_muted_sites: "Muted sites",
@@ -249,7 +249,7 @@ const STRINGS = {
     usage_already_present: "该用例已在词条中",
     usage_append_failed: "添加用例失败：{err}",
     settings_popover_label: "划词查词浮窗",
-    popover_dblclick_select: "双击与划词",
+    popover_dblclick: "双击",
     popover_alt_dblclick: "Alt + 双击",
     popover_off: "关闭",
     settings_muted_sites: "已静音网站",
@@ -301,7 +301,7 @@ const state = {
   searchAbortController: null,
   searchLoadedOnce: false,
   searchQuery: "",
-  popoverTrigger: "dblclick_select",
+  popoverTrigger: "dblclick",
   mutedHosts: [],
 };
 
@@ -1125,7 +1125,7 @@ async function loadSettings() {
   state.popoverTrigger =
     stored.popoverTrigger === "alt_dblclick" || stored.popoverTrigger === "off"
       ? stored.popoverTrigger
-      : "dblclick_select";
+      : "dblclick";
   state.mutedHosts = Array.isArray(stored.mutedHosts)
     ? stored.mutedHosts.filter((h) => typeof h === "string" && h.trim())
     : [];
@@ -1157,7 +1157,7 @@ async function saveSettings() {
   state.popoverTrigger =
     popoverTrigger === "alt_dblclick" || popoverTrigger === "off"
       ? popoverTrigger
-      : "dblclick_select";
+      : "dblclick";
   applyTheme(state.themePref);
   applyLanguage();
   if (!isHttpUrl(serverUrl)) {
@@ -2277,7 +2277,7 @@ if (els.popoverTriggerSelect) {
   els.popoverTriggerSelect.addEventListener("change", () => {
     const val = els.popoverTriggerSelect.value;
     state.popoverTrigger =
-      val === "alt_dblclick" || val === "off" ? val : "dblclick_select";
+      val === "alt_dblclick" || val === "off" ? val : "dblclick";
     chrome.storage.local.set({ popoverTrigger: state.popoverTrigger });
   });
 }
@@ -2661,7 +2661,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     if (changes.popoverTrigger) {
       const val = changes.popoverTrigger.newValue;
       state.popoverTrigger =
-        val === "alt_dblclick" || val === "off" ? val : "dblclick_select";
+        val === "alt_dblclick" || val === "off" ? val : "dblclick";
       if (els.popoverTriggerSelect) {
         els.popoverTriggerSelect.value = state.popoverTrigger;
       }

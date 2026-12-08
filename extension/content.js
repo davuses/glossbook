@@ -70,7 +70,7 @@
   let popupConfig = {
     configured: false,
     serverUrl: "",
-    popoverTrigger: "dblclick_select",
+    popoverTrigger: "dblclick",
     mutedHosts: [],
     themePref: "auto",
     langPref: "auto",
@@ -105,7 +105,7 @@
         popupConfig = {
           configured: Boolean(resp.configured),
           serverUrl: resp.serverUrl || "",
-          popoverTrigger: resp.popoverTrigger || "dblclick_select",
+          popoverTrigger: resp.popoverTrigger || "dblclick",
           mutedHosts: Array.isArray(resp.mutedHosts) ? resp.mutedHosts : [],
           themePref: resp.themePref || "auto",
           langPref: resp.langPref || "auto",
@@ -175,7 +175,6 @@
   let popoverCard = null;
   let popoverOpenScrollY = 0;
   let lookupGeneration = 0;
-  let mouseupTimer = null;
   let activeAudio = null;
 
   const POPOVER_CSS = `
@@ -578,8 +577,7 @@
     const raw = sel.toString().replace(/\s+/g, " ").trim();
     if (!raw || raw.length < 2 || raw.length > 60) return null;
     if (!/[A-Za-z]/.test(raw)) return null;
-    const wordCount = raw.split(/\s+/).length;
-    if (wordCount > 5) return null;
+    if (/\s/.test(raw)) return null;
 
     const range = sel.getRangeAt(0);
     const rect = range.getBoundingClientRect();
@@ -983,32 +981,11 @@
   document.addEventListener(
     "dblclick",
     (event) => {
-      if (mouseupTimer) {
-        clearTimeout(mouseupTimer);
-        mouseupTimer = null;
-      }
+      if (event.button !== 0) return;
       if (!shouldTriggerPopover(event, true)) return;
       const payload = getCleanSelectionPayload();
       if (!payload) return;
       openLookupPopover(payload.word, payload.sentence, payload.rect);
-    },
-    { signal }
-  );
-
-  document.addEventListener(
-    "mouseup",
-    (event) => {
-      if (event.button !== 0 || event.detail >= 2) return;
-      if (isEventInsideAnyPopover(event)) return;
-      if (!shouldTriggerPopover(event, false)) return;
-      if (mouseupTimer) clearTimeout(mouseupTimer);
-      mouseupTimer = setTimeout(() => {
-        mouseupTimer = null;
-        if (teardownIfInvalidated()) return;
-        const payload = getCleanSelectionPayload();
-        if (!payload) return;
-        openLookupPopover(payload.word, payload.sentence, payload.rect);
-      }, 220);
     },
     { signal }
   );

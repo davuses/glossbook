@@ -786,6 +786,83 @@ def test_mw_collegiate_dictionary_parser_handles_dros_stems_and_markup(monkeypat
         dictionary_api.lookup_dictionary("brokenword", "fake-key")
 
 
+def test_learners_primary_with_collegiate_fallback(isolated_db, monkeypatch):
+    import dictionary_api
+
+    class FakeResp:
+        def __init__(self, payload, status_code=200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self):
+            return self._payload
+
+    calls: list[str] = []
+
+    def fake_get(url, **kw):
+        calls.append(url)
+        if "/learners/" in url:
+            if "warranted" in url:
+                return FakeResp(
+                    [
+                        {
+                            "meta": {"id": "warrant:2", "stems": ["warrant", "warranted"]},
+                            "hwi": {"hw": "warrant"},
+                            "fl": "verb",
+                            "shortdef": ["to require or deserve (something)"],
+                        }
+                    ]
+                )
+            if "rareterm" in url:
+                return FakeResp(["rare"])
+            if "errword" in url:
+                return FakeResp({}, status_code=503)
+        if "/collegiate/" in url:
+            if "rareterm" in url or "errword" in url:
+                return FakeResp(
+                    [
+                        {
+                            "meta": {"id": "rareterm", "stems": ["rareterm", "errword"]},
+                            "hwi": {"hw": "rareterm"},
+                            "fl": "noun",
+                            "shortdef": ["collegiate fallback definition"],
+                        }
+                    ]
+                )
+        return FakeResp([])
+
+    monkeypatch.setattr(dictionary_api.requests, "get", fake_get)
+    monkeypatch.setattr(utils, "get_mw_learners_api_key", lambda: "learners-key")
+    monkeypatch.setattr(utils, "get_mw_dictionary_api_key", lambda: "collegiate-key")
+
+    # 1. Learner's hit: returns Learner's without calling Collegiate
+    senses = utils.get_dictionary_senses_plain("warranted")
+    assert len(senses) == 1
+    assert senses[0]["meaning"] == "to require or deserve (something)"
+    assert len(calls) == 1 and "/learners/" in calls[0]
+
+    # 2. Learner's miss -> falls back to Collegiate
+    calls.clear()
+    rare_senses = utils.get_dictionary_senses_plain("rareterm")
+    assert len(rare_senses) == 1
+    assert rare_senses[0]["meaning"] == "collegiate fallback definition"
+    assert len(calls) == 2
+    assert "/learners/" in calls[0] and "/collegiate/" in calls[1]
+
+    # 3. Learner's error -> falls back to Collegiate when Collegiate key exists
+    calls.clear()
+    err_senses = utils.get_dictionary_senses_plain("errword")
+    assert len(err_senses) == 1
+    assert err_senses[0]["meaning"] == "collegiate fallback definition"
+    assert len(calls) == 2
+
+    # 4. Learner's error without Collegiate key -> re-raises DictionaryError
+    dictionary_api.fetch_dictionary_senses.cache_clear()
+    monkeypatch.setattr(utils, "get_mw_dictionary_api_key", lambda: "")
+    with pytest.raises(dictionary_api.DictionaryError):
+        utils.get_dictionary_senses_plain("errword")
+
+
 async def test_lookup_dictionary_senses_preview_and_degradation(
     client, admin_user, configured_api_token, monkeypatch
 ):

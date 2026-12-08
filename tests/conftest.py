@@ -42,6 +42,7 @@ def isolated_db(monkeypatch, tmp_path):
         target_engine=test_engine,
     )
     monkeypatch.setattr(utils, "get_mw_dictionary_api_key", lambda: "")
+    monkeypatch.setattr(utils, "get_mw_learners_api_key", lambda: "")
     monkeypatch.setattr(capture, "fetch_youtube_title", lambda *a, **kw: "")
     monkeypatch.setattr(
         capture, "fetch_youtube_transcript", lambda *a, **kw: ("not_configured", None)

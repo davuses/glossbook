@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import os
 import random
@@ -44,9 +45,11 @@ from database import (
     db_get_review_states_by_entry,
     db_get_review_states_for_mode,
 )
-from dictionary_api import fetch_dictionary_senses, lookup_dictionary
+from dictionary_api import DictionaryError, fetch_dictionary_senses, lookup_dictionary
 from thesaurus import ThesaurusSense, fetch_thesaurus_senses, lookup_thesaurus
 
+
+logger = logging.getLogger(__name__)
 
 ENTRY_TEXT_SEPARATOR = " - "
 EXTENSION_VERSION = "1.3.3"
@@ -1813,6 +1816,18 @@ def get_mw_dictionary_api_key() -> str:
     return api_key
 
 
+@lru_cache
+def get_mw_learners_api_key() -> str:
+    try:
+        config = _load_app_config()
+    except RuntimeError:
+        return ""
+    api_key = config.get("mw_learners_api_key", "")
+    if not isinstance(api_key, str):
+        raise RuntimeError("mw_learners_api_key in config.toml must be a string")
+    return api_key
+
+
 def safe_path_note(subpath: str) -> Path:
     """Ensure subpath is within the configured notes directory to avoid directory traversal."""
     notes_dir = get_notes_dir()
@@ -1904,11 +1919,25 @@ def get_thesaurus_senses_plain(word: str) -> tuple[dict[str, object], ...]:
 
 
 def get_dictionary_senses_plain(word: str) -> tuple[dict[str, object], ...]:
-    """Plain-text MW Collegiate dictionary senses for JSON API consumers."""
-    api_key = get_mw_dictionary_api_key()
-    if not api_key.strip():
-        return ()
-    senses = lookup_dictionary(word, api_key)
+    """Plain-text MW dictionary senses (Learner's primary, Collegiate fallback)."""
+    learners_key = get_mw_learners_api_key().strip()
+    collegiate_key = get_mw_dictionary_api_key().strip()
+
+    senses = ()
+    if learners_key:
+        try:
+            senses = lookup_dictionary(word, learners_key, reference="learners")
+        except DictionaryError:
+            if not collegiate_key:
+                raise
+            logger.warning(
+                "MW Learner's dictionary lookup failed for %r; falling back to Collegiate",
+                word,
+            )
+
+    if not senses and collegiate_key:
+        senses = lookup_dictionary(word, collegiate_key, reference="collegiate")
+
     return tuple(
         {
             "part_of_speech": sense.part_of_speech,

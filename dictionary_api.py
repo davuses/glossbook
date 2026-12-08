@@ -5,9 +5,10 @@ from functools import lru_cache
 
 import requests
 
-_MW_DICTIONARY_URL = (
-    "https://www.dictionaryapi.com/api/v3/references/collegiate/json/{word}?key={key}"
-)
+_MW_DICTIONARY_URLS = {
+    "learners": "https://www.dictionaryapi.com/api/v3/references/learners/json/{word}?key={key}",
+    "collegiate": "https://www.dictionaryapi.com/api/v3/references/collegiate/json/{word}?key={key}",
+}
 _VALID_WORD_RE = re.compile(r"^[a-zA-Z0-9'\-\s/]+$")
 _DX_BLOCK_RE = re.compile(r"\{dx(?:_def|_ety)?\}.*?\{/dx(?:_def|_ety)?\}")
 _LINK_TAG_RE = re.compile(
@@ -105,10 +106,13 @@ def _phrase_matches(query: str, candidate: str) -> bool:
 
 @lru_cache(maxsize=512)
 def fetch_dictionary_senses(
-    normalized_word: str, api_key: str
+    normalized_word: str, api_key: str, reference: str = "collegiate"
 ) -> tuple[DictionarySense, ...]:
+    url_template = _MW_DICTIONARY_URLS.get(reference)
+    if not url_template:
+        raise ValueError(f"Unsupported Merriam-Webster reference: {reference!r}")
     encoded_word = urllib.parse.quote(normalized_word, safe="")
-    url = _MW_DICTIONARY_URL.format(word=encoded_word, key=api_key)
+    url = url_template.format(word=encoded_word, key=api_key)
     try:
         response = requests.get(url, timeout=(5, 10))
     except requests.RequestException as error:
@@ -216,11 +220,13 @@ def fetch_dictionary_senses(
     return tuple(deduped)
 
 
-def lookup_dictionary(word: str, api_key: str) -> tuple[DictionarySense, ...]:
+def lookup_dictionary(
+    word: str, api_key: str, reference: str = "collegiate"
+) -> tuple[DictionarySense, ...]:
     normalized = " ".join(word.split()).lower()
     if not normalized or not _VALID_WORD_RE.match(normalized):
         return ()
     clean_key = api_key.strip()
     if not clean_key:
         return ()
-    return fetch_dictionary_senses(normalized, clean_key)
+    return fetch_dictionary_senses(normalized, clean_key, reference=reference)

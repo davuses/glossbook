@@ -1,9 +1,12 @@
+const DEFAULT_SERVER_URL = "https://dictionary.1000022.xyz";
+
 const STRINGS = {
   en: {
     inbox: "Inbox",
     settings: "Settings",
     loading_tab: "Loading tab…",
     untitled_tab: "Untitled tab",
+    current_page_label: "Current page",
     settings_title: "Connection settings",
     settings_server_url: "Server URL",
     settings_api_token: "API Token",
@@ -22,6 +25,9 @@ const STRINGS = {
     hide: "Hide",
     get_token: "Get token ↗",
     connect_via_account: "Connect via Glossbook Account ↗",
+    connect_via_account_hint: "Sign in on Glossbook to connect automatically — no manual URL or token needed.",
+    manual_connect_summary: "Manual / self-hosted setup",
+    connected_to_host: "Connected · {host}",
     update_available: "Extension v{version} is available",
     update_how: "How to update →",
     close_lookup: "Close lookup",
@@ -96,7 +102,7 @@ const STRINGS = {
     save_failed: "Save failed: {err}",
     delete_failed: "Delete failed: {err}",
     notice_open_page: "Open a web page or YouTube video to take notes and capture vocabulary.",
-    notice_configure: "Configure your server URL and API token in Settings to connect.",
+    notice_configure: "Connect your Glossbook account in Settings to get started.",
     notice_load_failed: "Could not load page notes: {err}",
     src_transcript: "Full sentence grabbed from transcript",
     src_captions: "Full sentence grabbed from captions",
@@ -127,6 +133,7 @@ const STRINGS = {
     settings: "设置",
     loading_tab: "正在加载标签页…",
     untitled_tab: "未命名标签页",
+    current_page_label: "当前网页",
     settings_title: "连接设置",
     settings_server_url: "服务器地址",
     settings_api_token: "API 令牌",
@@ -145,6 +152,9 @@ const STRINGS = {
     hide: "隐藏",
     get_token: "获取令牌 ↗",
     connect_via_account: "通过 Glossbook 账号一键连接 ↗",
+    connect_via_account_hint: "登录 Glossbook 即可自动完成连接，无需手动填写地址或令牌。",
+    manual_connect_summary: "手动配置 / 自建服务器",
+    connected_to_host: "已连接 · {host}",
     update_available: "扩展有新版本 v{version}",
     update_how: "查看更新方法 →",
     close_lookup: "关闭查词",
@@ -204,7 +214,7 @@ const STRINGS = {
     save_failed: "保存失败：{err}",
     delete_failed: "删除失败：{err}",
     notice_open_page: "打开任意网页或 YouTube 视频即可记笔记并收集生词。",
-    notice_configure: "请先在「设置」中配置服务器地址和 API 令牌。",
+    notice_configure: "在「设置」中连接 Glossbook 账号即可开始使用。",
     notice_load_failed: "无法加载本页笔记：{err}",
     src_transcript: "已从视频字幕列表抓取完整句子",
     src_captions: "已从字幕抓取完整句子",
@@ -309,6 +319,11 @@ const els = {
   updateBannerText: document.getElementById("update-banner-text"),
   updateBannerLink: document.getElementById("update-banner-link"),
   settingsPanel: document.getElementById("settings-panel"),
+  quickConnectRow: document.getElementById("quick-connect-row"),
+  quickConnectLink: document.getElementById("quick-connect-link"),
+  connectedServerRow: document.getElementById("connected-server-row"),
+  connectedServerText: document.getElementById("connected-server-text"),
+  manualConnectDetails: document.getElementById("manual-connect-details"),
   serverUrlInput: document.getElementById("server-url-input"),
   apiTokenInput: document.getElementById("api-token-input"),
   toggleTokenVisBtn: document.getElementById("toggle-token-vis-btn"),
@@ -320,6 +335,7 @@ const els = {
   mutedHostsList: document.getElementById("muted-hosts-list"),
   saveSettingsBtn: document.getElementById("save-settings-btn"),
   settingsStatus: document.getElementById("settings-status"),
+  pageHost: document.getElementById("page-host"),
   pageTitle: document.getElementById("page-title"),
   globalNotice: document.getElementById("global-notice"),
   workspace: document.getElementById("workspace"),
@@ -625,20 +641,28 @@ function syncServerLinks() {
 
 function syncGetTokenLink() {
   const raw = cleanServerUrl(els.serverUrlInput ? els.serverUrlInput.value : state.serverUrl);
+  const base = isHttpUrl(raw) ? raw : DEFAULT_SERVER_URL;
   if (els.getTokenLink) {
-    if (isHttpUrl(raw)) {
-      els.getTokenLink.href = raw + "/account#extension";
-      els.getTokenLink.hidden = false;
-    } else {
-      els.getTokenLink.hidden = true;
-    }
+    els.getTokenLink.href = base + "/account#extension";
+    els.getTokenLink.hidden = false;
   }
-  const quickRow = document.getElementById("quick-connect-row");
-  const quickLink = document.getElementById("quick-connect-link");
-  if (quickRow && quickLink) {
-    const base = isHttpUrl(raw) ? raw : "https://dictionary.1000022.xyz";
-    quickLink.href = base + "/account#extension";
-    quickRow.hidden = hasConfig();
+  if (els.quickConnectRow && els.quickConnectLink) {
+    els.quickConnectLink.href = base + "/account#extension";
+    els.quickConnectRow.hidden = hasConfig();
+  }
+  if (els.connectedServerRow && els.connectedServerText) {
+    if (hasConfig()) {
+      let host = state.serverUrl;
+      try {
+        host = new URL(state.serverUrl).host;
+      } catch {
+        // fallback to full URL
+      }
+      els.connectedServerText.textContent = t("connected_to_host", { host });
+      els.connectedServerRow.hidden = false;
+    } else {
+      els.connectedServerRow.hidden = true;
+    }
   }
 }
 
@@ -672,6 +696,7 @@ function applyLanguage() {
     els.grabPageBtn.textContent = t("grab_from_page");
   }
   setPendingTimestamp(state.pendingTimestamp);
+  syncGetTokenLink();
   syncUpdateBanner();
   syncReviewBar();
   renderItems();
@@ -1104,7 +1129,7 @@ async function loadSettings() {
     ? stored.mutedHosts.filter((h) => typeof h === "string" && h.trim())
     : [];
   applyTheme(themePref);
-  els.serverUrlInput.value = state.serverUrl;
+  els.serverUrlInput.value = state.serverUrl || DEFAULT_SERVER_URL;
   els.apiTokenInput.value = state.apiToken;
   if (els.popoverTriggerSelect) {
     els.popoverTriggerSelect.value = state.popoverTrigger;
@@ -1135,10 +1160,12 @@ async function saveSettings() {
   applyTheme(state.themePref);
   applyLanguage();
   if (!isHttpUrl(serverUrl)) {
+    if (els.manualConnectDetails) els.manualConnectDetails.open = true;
     setStatus(els.settingsStatus, t("err_invalid_url"), true);
     return;
   }
   if (apiToken.length < 32) {
+    if (els.manualConnectDetails) els.manualConnectDetails.open = true;
     setStatus(els.settingsStatus, t("err_token_short"), true);
     return;
   }
@@ -1159,9 +1186,11 @@ async function saveSettings() {
     const data = await apiRequest("/api/v1/summary" + qs);
     applySummaryPayload(data);
     setStatus(els.settingsStatus, t("connected"), false, { autoClearMs: 2500 });
+    if (els.manualConnectDetails) els.manualConnectDetails.open = false;
     setSettingsOpen(false);
     await refreshActiveTab();
   } catch (err) {
+    if (els.manualConnectDetails) els.manualConnectDetails.open = true;
     setStatus(els.settingsStatus, t("conn_failed", { err: err.message }), true);
   }
 }
@@ -2047,6 +2076,21 @@ async function loadPageForTab(tab) {
 
   els.pageTitle.textContent = state.title || t("untitled_tab");
   els.pageTitle.title = state.rawUrl || state.title || "";
+  if (els.pageHost) {
+    if (isHttpUrl(state.rawUrl)) {
+      try {
+        const host = new URL(state.rawUrl).hostname.replace(/^www\./i, "");
+        els.pageHost.textContent = "· " + host;
+        els.pageHost.hidden = false;
+      } catch {
+        els.pageHost.textContent = "";
+        els.pageHost.hidden = true;
+      }
+    } else {
+      els.pageHost.textContent = "";
+      els.pageHost.hidden = true;
+    }
+  }
 
   if (!hasConfig()) {
     state.isHttpTab = false;
@@ -2576,10 +2620,11 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       if (changed) {
         state.serverUrl = nextUrl;
         state.apiToken = nextToken;
-        if (els.serverUrlInput) els.serverUrlInput.value = state.serverUrl;
+        if (els.serverUrlInput) els.serverUrlInput.value = state.serverUrl || DEFAULT_SERVER_URL;
         if (els.apiTokenInput) els.apiTokenInput.value = state.apiToken;
         syncServerLinks();
         if (state.initialized && hasConfig()) {
+          if (els.manualConnectDetails) els.manualConnectDetails.open = false;
           setSettingsOpen(false);
           fetchSummary({ force: true });
           refreshActiveTab();

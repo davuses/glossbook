@@ -167,7 +167,44 @@ a:hover {
 }
 
 .sp-page-banner {
-  margin-top: 5px;
+  margin-top: 7px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+
+.sp-page-icon {
+  color: var(--muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.sp-page-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sp-page-kicker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sp-page-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sp-review-bar {
@@ -216,9 +253,10 @@ a:hover {
 }
 
 .sp-page-title {
-  color: var(--heading);
-  font-size: 13px;
-  font-weight: 700;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -264,6 +302,108 @@ a:hover {
   flex: 1 1 auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
+}
+
+.sp-connect-hero {
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+
+.sp-connect-hint {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  margin: 0 0 8px;
+}
+
+.sp-btn-block {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  text-align: center;
+}
+
+.sp-connected-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--heading);
+}
+
+.sp-connected-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.sp-connected-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-manual-details {
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--surface);
+  margin-bottom: 10px;
+}
+
+.sp-manual-summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  list-style: none;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.sp-manual-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sp-manual-summary::after {
+  content: "+";
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.sp-manual-details[open] .sp-manual-summary {
+  color: var(--heading);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sp-manual-details[open] .sp-manual-summary::after {
+  content: "\2212";
+}
+
+.sp-manual-body {
+  padding: 4px 9px 10px;
+}
+
+.sp-settings-divider {
+  border-top: 1px solid var(--border-subtle);
+  margin: 4px 0 6px;
 }
 
 .sp-card h2 {

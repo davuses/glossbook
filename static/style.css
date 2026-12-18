@@ -2740,9 +2740,27 @@ th.visit-col {
   }
 
   .entries-table tr {
+    position: relative;
     padding: 12px 6px;
     border-bottom: 1px solid var(--border-subtle);
     cursor: pointer;
+  }
+
+  /* Native stretched-link fallback: tapping anywhere on a mobile entry card
+     opens /entry/{id} via the anchor even if JS fails or hasn't finished initializing. */
+  .entries-table .entry-cell-head a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+  }
+
+  .entries-table .audio-btn,
+  .entries-table .definition-toggle,
+  .entries-table .definition-empty-link,
+  .entries-table .definition-preview.is-expandable {
+    position: relative;
+    z-index: 2;
   }
 
   .entries-table td {

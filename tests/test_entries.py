@@ -444,3 +444,208 @@ async def test_entries_srs_filters_mastery_badges_and_example_empty_cue(
     assert full_sheet.status_code == 200
     assert "example-empty-cue" not in full_sheet.text
 
+
+async def test_entries_mobile_row_click_with_populated_recent_history(client, admin_user):
+    """Regression test: populated recent-history localStorage must not trigger a
+    TDZ/init crash that breaks mobile full-row tapping on /entries."""
+    import json
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    # 1. CSS stretched-link fallback must exist inside the mobile media query.
+    css_text = Path("static/style.css").read_text(encoding="utf-8")
+    mobile_idx = css_text.index("@media (max-width: 680px)")
+    mobile_css = css_text[mobile_idx : mobile_idx + 1800]
+    assert "position: relative;" in mobile_css
+    assert ".entries-table .entry-cell-head a::after" in mobile_css
+    assert ".entries-table .audio-btn" in mobile_css
+
+    # 2. Execute the actual rendered /entries inline script in Node with populated
+    #    recent entries (the exact state that previously triggered a TDZ crash).
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available for inline script regression check")
+
+    eid = database.db_add_entry(
+        admin_user.id, "Whatever helps us prepare is warranted. - warrant"
+    )
+    await _login(client)
+    resp = await client.get("/entries")
+    assert resp.status_code == 200
+
+    scripts = re.findall(r"<script>([\s\S]*?)</script>", resp.text)
+    entries_scripts = [s for s in scripts if "lexicon-workbench" in s]
+    assert len(entries_scripts) == 1
+    inline_js = entries_scripts[0]
+
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+
+function makeEl(id, extra = {}) {
+    const listeners = {};
+    const classes = new Set(extra.classes || []);
+    return Object.assign({
+        id,
+        hidden: false,
+        textContent: "",
+        dataset: extra.dataset || {},
+        children: [],
+        classList: {
+            add: (c) => classes.add(c),
+            remove: (c) => classes.delete(c),
+            toggle: (c, force) => {
+                if (force === undefined) {
+                    if (classes.has(c)) { classes.delete(c); return false; }
+                    classes.add(c); return true;
+                }
+                if (force) classes.add(c); else classes.delete(c);
+                return Boolean(force);
+            },
+            contains: (c) => classes.has(c),
+        },
+        addEventListener(type, fn) {
+            (listeners[type] ||= []).push(fn);
+        },
+        dispatch(type, ev) {
+            for (const fn of listeners[type] || []) fn(ev);
+        },
+        appendChild(child) { this.children.push(child); return child; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        setAttribute() {},
+        contains: () => false,
+    }, extra);
+}
+
+const entryLink = { href: `/entry/${payload.eid}`, textContent: "warrant" };
+const rowEl = makeEl(String(payload.eid), {
+    querySelector: (sel) => (sel === ".entry-col a[href]" ? entryLink : null),
+});
+const resultsEl = makeEl("results", {
+    querySelectorAll: () => [],
+    querySelector: () => null,
+});
+const workbenchEl = makeEl("lexicon-workbench", {
+    classes: ["is-split"],
+    dataset: { canSplit: "true" },
+});
+const detailPaneEl = makeEl("lexicon-detail-pane");
+const recentStripEl = makeEl("recent-history-strip", { hidden: true });
+const recentChipsEl = makeEl("recent-history-chips");
+const recentClearEl = makeEl("recent-history-clear");
+
+const elements = {
+    results: resultsEl,
+    "lexicon-workbench": workbenchEl,
+    "lexicon-detail-pane": detailPaneEl,
+    "recent-history-strip": recentStripEl,
+    "recent-history-chips": recentChipsEl,
+    "recent-history-clear": recentClearEl,
+};
+
+const docListeners = {};
+const playedWords = [];
+const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    AbortController,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    history: { replaceState() {} },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    fetchJson: () => Promise.resolve({ entry_id: null }),
+    uiText: (_k, _p, fallback) => fallback || "",
+    csrfHeaders: () => ({}),
+    handleProtectedResponse: (r) => r,
+    shouldIgnoreShortcut: () => false,
+    stopWordPronunciation: () => {},
+    playWordPronunciation: (w) => playedWords.push(w),
+    getRecentEntries: () => [{ id: payload.eid, word: "warrant", context: "whatever is warranted" }],
+    clearRecentEntries: () => {},
+    document: {
+        hidden: false,
+        visibilityState: "visible",
+        addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+        getElementById: (id) => elements[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: (tag) => makeEl(tag),
+    },
+    window: {
+        location: { href: "http://localhost/entries", hash: "" },
+        addEventListener() {},
+        getComputedStyle: (el) => ({ display: el === detailPaneEl ? "none" : "block" }),
+        getSelection: () => ({ toString: () => "" }),
+        matchMedia: () => ({ matches: false }),
+        open: () => {},
+    },
+};
+sandbox.globalThis = sandbox;
+
+vm.runInNewContext(payload.js, sandbox);
+assert.ok((docListeners.DOMContentLoaded || []).length > 0, "DOMContentLoaded handler missing");
+for (const fn of docListeners.DOMContentLoaded) {
+    fn();
+}
+
+assert.strictEqual(recentStripEl.hidden, false, "recent history strip should render");
+assert.strictEqual(recentChipsEl.children.length, 1, "recent history chip should be added");
+
+// Simulate tapping the non-link .context-col area inside a row on mobile (non-split)
+resultsEl.dispatch("click", {
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    preventDefault() {},
+    stopPropagation() {},
+    target: {
+        closest(sel) {
+            if (sel === "tr[id]") return rowEl;
+            return null;
+        },
+    },
+});
+assert.strictEqual(
+    sandbox.window.location.href,
+    `/entry/${payload.eid}`,
+    "Tapping anywhere on mobile entry row must navigate to /entry/{id}"
+);
+
+// Simulate tapping .audio-btn inside a row: must play audio and NOT navigate
+sandbox.window.location.href = "http://localhost/entries";
+const audioBtn = { dataset: { word: "warrant" } };
+resultsEl.dispatch("click", {
+    button: 0,
+    preventDefault() {},
+    stopPropagation() {},
+    target: {
+        closest(sel) {
+            if (sel === ".audio-btn") return audioBtn;
+            if (sel === "tr[id]") return rowEl;
+            return null;
+        },
+    },
+});
+assert.deepStrictEqual(playedWords, ["warrant"]);
+assert.strictEqual(sandbox.window.location.href, "http://localhost/entries");
+"""
+
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        input=json.dumps({"eid": eid, "js": inline_js}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node regression check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+

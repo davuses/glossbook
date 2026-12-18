@@ -128,6 +128,13 @@
         const recentClearBtn = document.getElementById("recent-history-clear");
         if (!results) return;
 
+        const canSplit = workbench && workbench.dataset.canSplit === "true" && Boolean(detailPane);
+        let activeEntryId = null;
+        let partialFetchController = null;
+        let sheetListenersController = null;
+        let dwellTimer = null;
+        const visitedInSession = new Set();
+
         function renderRecentStrip() {
             if (!recentStrip || !recentChips || typeof getRecentEntries !== "function") return;
             const items = getRecentEntries();
@@ -180,14 +187,6 @@
                 renderRecentStrip();
             }
         });
-        renderRecentStrip();
-
-        const canSplit = workbench && workbench.dataset.canSplit === "true" && Boolean(detailPane);
-        let activeEntryId = null;
-        let partialFetchController = null;
-        let sheetListenersController = null;
-        let dwellTimer = null;
-        const visitedInSession = new Set();
 
         function getPreferredMode() {
             if (!canSplit) return "ledger";
@@ -564,6 +563,11 @@
         });
         syncOverflowToggles();
         initBackToTop();
+        try {
+            renderRecentStrip();
+        } catch (err) {
+            console.error("Failed to render recent strip:", err);
+        }
         refreshReviewBookmarkLink();
         flashIncomingHashTarget();
         ensureInitialSelection();
